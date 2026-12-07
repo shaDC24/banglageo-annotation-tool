@@ -1,148 +1,193 @@
-# BanglaGeo · VLM Evaluation — Annotation Site
+# BanglaGeo · Reasoning Annotation Tool (v2)
 
-A small, self-contained web app for the **human evaluation** in the BanglaGeo project. Annotators read each geometry problem together with the responses produced by the evaluated vision–language models (VLMs), and score every response on four error dimensions. The tool runs entirely in the browser; a shared database is optional.
+> New here? Start with **"Team quick start"** below. If something goes wrong, see **"Troubleshooting"** at the end.
 
-This is the instrument behind the paper's human-annotated error analysis (CoT-EN responses, diagram / V+Q setting, four dimensions).
+Human evaluators score model reasoning on 4 dimensions (Visual, Knowledge, Reasoning, Language). Each dimension gets **2 / 1 / 0**, and the evaluator highlights the parts that contain errors.
+Bangla and English reasoning are in **separate tabs**.
 
----
+## Folder contents
 
-## 1. What the annotation measures
-
-Each model response is scored on **four dimensions**, each on a **3-point scale (2 / 1 / 0)**:
-
-| Dimension | Question the annotator answers | 2 (no error) | 1 (partial) | 0 (severe) |
-|---|---|---|---|---|
-| **Visual Perception** | Did the model read the figure and the given values correctly? | Figure and values read exactly as shown | Something misread, but the approach is broadly right | The whole solution rests on a wrong reading |
-| **Knowledge** | Did it recall and apply the right theorem or formula? | Every theorem/formula is correct and fits | Right idea, but loosely stated or wrongly substituted | Relies on a nonexistent or misunderstood formula |
-| **Reasoning** | Is the derivation valid, complete and correct? | Every step follows and the algebra is correct | Sound strategy, but a slip, leap or missing case | Steps don't connect to the conclusion |
-| **Language** | Did it understand the Bangla, especially technical terms? | Every Bangla term and clause understood | A term misread or hedged, but largely understood | A key Bangla term ignored or the problem changed |
-
-Besides the four scores, the annotator can **highlight** the exact span of text that shows the error (tagged by dimension) and write **one free-text comment** per response.
-
-The dimensions, their wording, and their colours are defined in `config.js` — that is the only file you edit to change them.
-
----
-
-## 2. What an annotator does
-
-1. Open the site link and type an **ID** — the annotator's BUET student roll (for example `2*05xxx`).
-2. The app shows each problem — its Bangla statement, options (for MCQ), the diagram, and the gold answer — followed by that problem's model responses.
-3. For every response: pick **2 / 1 / 0** on each of the four dimensions, optionally **highlight** the offending text, and add a short **comment**.
-4. Work is **saved automatically** in the annotator's own browser, so they can close the tab and return later.
-5. When finished, the annotator clicks **Download `<id>.csv`** and sends that file back. (With the optional database enabled, saving also lands centrally and this step is not required.)
-
----
-
-## 3. Problem assignment (arrival-order grouping)
-
-Annotators are split into groups by **the order in which they first log in**, controlled by two values in `config.js`:
-
-- `PERSONS_PER_GROUP` (default **3**)
-- `PROBLEMS_PER_GROUP` (default **3**)
-
-So the first 3 people to log in form **Group 1** and annotate Problems 1–3, the next 3 form **Group 2** (Problems 4–6), and so on; if more people arrive than there are slots, they wrap back to Group 1, 2, … This overlap within a group is what makes **inter-annotator agreement** measurable (multiple people scoring the same problems).
-
-Arrival order must be shared across everyone's browsers, so **this grouping requires the optional Supabase database** (see §6). Without it, the app falls back to per-browser order, which is fine only for local testing.
-
----
-
-## 4. Files
-
-| File | What it is |
+| File | Purpose |
 |---|---|
-| `index.html`, `app.js`, `styles.css` | The annotator application. |
-| `config.js` | The only file you edit — the four dimensions and the optional database keys. |
-| `data.json` | The problems, their model responses, and metadata (see §5). |
-| `diagrams/` | The diagram images referenced by `data.json`. |
-| `preview.html` | A single-file version of the app — double-click to try it with no server (saves in that browser only). |
-| `admin.html`, `admin.js` | A combined view of all annotations plus an **Export CSV** button. |
-| `build_data.py` | Rebuilds `data.json` (and copies `diagrams/`) from a source CSV (see §7). |
-| `schema.sql` | SQL to create the optional shared database tables. |
-| `README.md` | This file. |
+| `index.html`, `app.js`, `styles.css` | The annotator website |
+| `admin.html`, `admin.js` | Admin page: progress, agreement (Krippendorff's α), CSV/JSON export |
+| `config.js` | **The only file to edit**: Supabase URL and anon key |
+| `supabase/schema.sql` | Run once in the new Supabase project |
+| `tools/pick_problems.py` | Picks the problems (already done: `problems_selected.txt`, 20 problems) |
+| `tools/push_responses.py` | Uploads model responses to the database (batch 1, batch 2, …) |
+| `tools/make_annotators.py` | Creates a private link for each annotator, plus an admin token |
+| `tools/export.py` | Backup: all annotations, history, agreement, and per-model mean scores |
+| `demo/` | Data for the offline preview (not needed in a deployment) |
+
+## What changed from the old tool
+
+- **All data is in the database**, not in `data.json`. A new model's responses can be uploaded with a single command and nothing needs to be redeployed. Annotators see a "new responses added" notice and keep working.
+- **Highlights can be edited.** Clicking a highlight lets you change its dimension or delete it (🗑). The ✕ in the right-hand list also deletes it. Highlights may overlap.
+- **Bangla and English reasoning have separate tabs**, and each tab has its own progress counter.
+- **Model names are hidden** (Response A, B, C…), and each annotator sees the responses in a different random order.
+- **Saves are reliable.** Every change goes to the server, and errors are checked properly. If the internet drops, the work waits in the browser and is sent automatically later. The top bar shows "✓ সব সেভ হয়েছে" or how many saves are still pending. Every save is also stored in a history table.
+- **Security.** Each annotator gets a private link (token). Nobody can see or change anyone else's data, and nobody can delete anything.
+- **Repeated text is folded.** When a model repeats the same lines again and again (like Kimi's loop), it shows as "↻ repeated 47 more times".
+- **Keyboard shortcuts**, a 🚩 review / 🤔 unsure option, time spent per response, a zoomable diagram, and a guide page.
+- **If a response changes after a re-run**, the annotator sees a warning, and the highlights move to the right place in the new text.
 
 ---
 
-## 5. Data format
+## Team quick start (read this first)
 
-### Input — `data.json`
-
-A JSON list, one object per problem:
-
-| Field | Meaning |
-|---|---|
-| `uid` | Unique problem id. |
-| `topic` | Geometry topic (e.g. `co-ordinate geometry`). |
-| `problem` | The Bangla problem statement. |
-| `options` | MCQ options, if any. |
-| `diagram` | File name of the diagram in `diagrams/`. |
-| `gold_answer` | The correct answer. |
-| `responses` | The model responses to score — each with `model`, `model_raw_output`, `predicted_answer`, `gold_answer`. |
-
-### Output — `<id>.csv` (one row per scored response)
-
-Columns:
+**The whole pipeline:**
 
 ```
-id, uid, topic, model, response_key, visual, knowledge, reasoning, language,
-comment, highlights, updated_at
+run models (lab GPU)  ->  raw CSVs (human_evaluation/, model_raw_output/)
+      -> tools/push_responses.py  ->  Supabase database  ->  website (annotators work here)
+      -> admin.html / tools/export.py  ->  results CSV + agreement
 ```
 
-`highlights` is a JSON string, for example:
+**Who does what:**
 
-```json
-[{"dim":"visual","start":12,"end":31,"text":"…"}]
+| Task | Who | How often |
+|---|---|---|
+| Create the Supabase project, run `supabase/schema.sql`, put the URL + anon key in `config.js` | one person (owner of the Supabase account) | once |
+| Deploy the website (GitHub Pages: pushing this repo is enough) | one person | whenever the code changes |
+| Upload model responses (`push_responses.py`) | whoever ran the model | every new batch |
+| Create annotator links (`make_annotators.py`) | one person | once, and again for new people |
+| Watch progress, take backups (`admin.html`, `export.py`) | anyone with the admin token | daily |
+
+**What you need:**
+- **Python 3.8+** only. Nothing to `pip install`: the `tools/` scripts use the standard library.
+- The Supabase **service_role key** for uploads. It is secret. Don't paste it in chats, and never commit it to git.
+
+**Our folders (adjust to your own paths):**
+- This tool: `D:\Level-4Term-1\Thesis_works_geometry\Thesis-wrokshop\annotation_site`
+- The experiment folder (the one that has `human_evaluation/`, `model_raw_output/` and `data/`): `~/Documents/ship/ship` on the lab machine, `D:\Level-4Term-1\Thesis_works_geometry\Code\latest` on the PC.
+
+**Full upload example, Windows PowerShell:**
+
+```powershell
+cd D:\Level-4Term-1\Thesis_works_geometry\Code\latest      # go to the experiment folder
+$env:SUPABASE_URL = "https://xxxx.supabase.co"
+$env:SUPABASE_SERVICE_KEY = "<service_role key>"
+$T = "D:\Level-4Term-1\Thesis_works_geometry\Thesis-wrokshop\annotation_site\tools"
+$S = "D:\Level-4Term-1\Thesis_works_geometry\Thesis-wrokshop\annotation_site\problems_selected.txt"
+python $T\push_responses.py --lang bn --batch 1 --problems $S --data-dir data --files "human_evaluation/*_visual_problem_raw.csv" --prompt diagram_bangla_reasoning
+python $T\push_responses.py --lang en --batch 1 --problems $S --data-dir data --files "model_raw_output/*_visual_problem_raw.csv" --prompt diagram
 ```
 
----
-
-## 6. Deployment
-
-### Option A — Simple (no database)
-
-1. Leave `SUPABASE_URL` and `SUPABASE_ANON_KEY` **blank** in `config.js`.
-2. Host the folder for free on **GitHub Pages**, **Netlify** (drag the folder in), or **Cloudflare Pages** — you get one link.
-3. Send the link to annotators; each person scores their problems and returns their `<id>.csv`.
-4. Merge the CSVs (they share the same columns) by dropping them in one folder and concatenating.
-
-### Option B — Shared database (central collection + arrival-order grouping)
-
-1. Create a free **Supabase** project → **SQL Editor** → paste `schema.sql` → **Run**. This creates two tables: `assignments` (seat/arrival order) and `annotations` (the scores).
-2. In **Project Settings → Data API**, copy the **Project URL** and **anon public key** into `config.js`.
-3. Every save now also upserts to Supabase, and the grouping in §3 becomes active.
-
-> **Security note:** `config.js` already contains a Supabase **project URL** and **anon (public) key**. The anon key is the client-side public key by design, but treat `config.js` as project-specific configuration — do not reuse these keys elsewhere, and rotate them in the Supabase dashboard if the project is ever made fully public. Do not place service-role keys in this file.
-
-### Try it locally
-
-Double-click **`preview.html`** — it opens in the browser with no setup and saves only in that browser. Good for previewing the interface before deploying.
-
----
-
-## 7. Admin view and export
-
-Open `admin.html`. It loads every annotation — from Supabase if the keys are set, otherwise from the current browser's local storage — shows them combined, and offers **Export CSV** to produce one merged file across all annotators.
-
----
-
-## 8. Updating the problem set
-
-To change or grow the problems, edit the source CSV and run:
+**The same on Linux (lab):**
 
 ```bash
-python3 build_data.py
+cd ~/Documents/ship/ship
+export SUPABASE_URL="https://xxxx.supabase.co"
+export SUPABASE_SERVICE_KEY="<service_role key>"
+T=~/annotation_site/tools; S=~/annotation_site/problems_selected.txt     # wherever you cloned this repo
+python3 $T/push_responses.py --lang bn --batch 1 --problems $S --data-dir data --files "human_evaluation/*_visual_problem_raw.csv" --prompt diagram_bangla_reasoning
 ```
 
-The expected CSV columns are:
+> To check before uploading, add `--demo check/test.json` at the end. It sends nothing to the database: it writes a preview file into a `check/` folder and prints how many problems, responses and models it found.
 
-```
-uid, topic, problem, diagram_image_path, model, model_raw_output,
-predicted_answer, gold_answer
-```
+**Where things are (if you need to change something):**
 
-Then re-upload the regenerated `data.json` together with the `diagrams/` folder. All annotators then see the updated problem set.
+| To change | File |
+|---|---|
+| Rubric wording or colours | `config.js` → `DIMENSIONS` |
+| Tab names | `config.js` → `LANGS` |
+| Annotator screen, highlighting, saving | `app.js` |
+| Look and feel | `styles.css` |
+| Database, security, what annotators can see | `supabase/schema.sql` (re-run it in the SQL Editor after a change; data is kept) |
+| Admin page / agreement | `admin.js` |
+| Upload / export | `tools/*.py` |
+| The old tool | `old_v1/` (reference only) |
 
 ---
 
-## 9. Relationship to the paper
+## Setup (once)
 
-This app produced the per-response, per-dimension human scores used in the paper's error analysis: the dimension-wise means (Visual / Knowledge / Reasoning / Language) and the inter-annotator agreement reported per group. The four dimensions here correspond exactly to the four analysed in the paper, and the arrival-order grouping (§3) defines the groups over which agreement is computed.
+### 1) Create a new Supabase project
+1. Go to <https://supabase.com> → **New project** (the free tier is enough). Pick a region close to Bangladesh, e.g. Singapore.
+2. Open **SQL Editor → New query**, paste all of `supabase/schema.sql`, and click **Run**.
+   It creates the tables, the security rules, and the `diagrams` storage bucket.
+3. Go to **Project Settings → API** (or "API Keys") and copy:
+   - **Project URL** → `SUPABASE_URL` in `config.js`
+   - **anon / publishable key** → `SUPABASE_ANON_KEY` in `config.js`
+   - **service_role / secret key** → **never put this in `config.js` or on the website.** Use it only in a terminal (step 3).
+
+### 2) Put the website online
+Upload everything except `tools/` and `demo/` to **GitHub Pages** or **Netlify** (drag and drop the folder). You get a link, for example `https://banglageo-annot.netlify.app`.
+
+### 3) Upload the data (from the experiment folder that contains `human_evaluation/`, `model_raw_output/` and `data/`)
+
+```bash
+export SUPABASE_URL="https://xxxx.supabase.co"
+export SUPABASE_SERVICE_KEY="<service_role key>"
+T=<path to this folder>/tools
+S=<path to this folder>/problems_selected.txt
+
+# Bangla reasoning (diagram_bangla_reasoning), batch 1
+python3 $T/push_responses.py --lang bn --batch 1 --problems $S --data-dir data \
+    --files "human_evaluation/*_visual_problem_raw.csv" --prompt diagram_bangla_reasoning
+
+# English reasoning (CoT-EN, image + question), batch 1
+python3 $T/push_responses.py --lang en --batch 1 --problems $S --data-dir data \
+    --files "model_raw_output/*_visual_problem_raw.csv" --prompt diagram
+```
+On Windows PowerShell, use `$env:SUPABASE_URL="..."` instead of `export`.
+PaliGemma is excluded automatically. To exclude more models, add `--exclude <model> ...`.
+
+### 4) Create the annotators
+
+```bash
+python3 $T/make_annotators.py --site https://<your-site> A1:<name> A2:<name> A3:<name> --admin
+```
+This prints one link per annotator and an **admin token**. Send each person **only their own link**.
+To see the links again later, run `--list`.
+
+---
+
+## Adding new models later (without stopping anyone)
+
+```bash
+python3 $T/push_responses.py --lang bn --batch 2 --problems $S --data-dir data \
+    --files "human_evaluation/*_visual_problem_raw.csv" --prompt diagram_bangla_reasoning \
+    --models deepseek_vl2 kimi_vl_a3b_instruct
+```
+(Do the same for `--lang en`.) Within about 1.5 minutes, annotators see "নতুন response যোগ হয়েছে". New responses carry a **new** badge, and earlier work is untouched.
+Running the same command again is safe: unchanged responses are skipped, and changed ones are updated.
+
+## Progress, agreement, backup
+
+- **Admin page:** `https://<your-site>/admin.html` → enter the admin token. It shows progress, α for each dimension, the responses with the most disagreement, and CSV/JSON download.
+- **Backup (run every evening):** `python3 $T/export.py` → `backups/<date>/` gets `annotations.csv`, `history.json`, `agreement.csv` and `per_model_means.csv`.
+
+## Offline preview (no Supabase needed)
+
+```bash
+cd <this folder>
+python3 -m http.server 8000
+```
+Open <http://localhost:8000> in a browser and enter any name. The demo data is your real 20 problems: Bangla with 10 models (Kimi is batch 2), English with 8 models. Everything saves in that browser only.
+(Double-clicking `index.html` won't work, because the browser blocks loading the data file. You need the server above.)
+
+## Current data notes
+- 20 problems (`problems_selected.txt`), stratified by topic. Coordinate geometry has only 2 problems that have both Bangla and English responses. To change the problems, edit this file before uploading.
+- **English reasoning has 8 models.** The LLaVA `visual_problem` file is empty, and Kimi's English (`diagram`) run hasn't been done yet. Upload those as a later batch when they're ready.
+- Thinking models (GLM, Phi-4) include their `<think>…</think>` part in the output, as in the old tool.
+
+## Changing the rubric
+Edit `DIMENSIONS` in `config.js`. Changing the 4 `key`s needs the database columns changed too, so change only the wording and colours.
+
+
+## Troubleshooting
+
+| You see | Cause / fix |
+|---|---|
+| Login says "এই code টি সঠিক নয়" | The token at the end of the link was copied wrong. Show the right links with `make_annotators.py --list`. |
+| The site says "ডেমো" and saves only in the browser | `SUPABASE_URL` / `SUPABASE_ANON_KEY` in `config.js` are empty, or GitHub Pages hasn't updated after the push yet (wait 1–2 minutes). |
+| "সার্ভারে পৌঁছানো যাচ্ছে না" | The URL in `config.js` is wrong, or `schema.sql` was never run. |
+| Red "⚠ Nটি সেভ বাকি" at the top | No internet, or a server problem. The work is kept in the browser and retried automatically. Don't close the tab. |
+| A diagram doesn't show | `--data-dir` was wrong during the upload (the output said "diagram not found"). Run the same command again with the right `--data-dir`. |
+| `push_responses.py`: "Set SUPABASE_URL and SUPABASE_SERVICE_KEY first" | The env vars aren't set. Every new terminal needs them again. |
+| `push_responses.py`: "401 / permission denied" | You used the anon key instead of the service_role key. |
+| `[bn] problems: 0/20` | `--files` or `--prompt` is wrong, or you ran it from the wrong folder. |
+| A new model was uploaded but annotators don't see it | The notice appears within ~1.5 minutes. If it doesn't, ask them to reload the page (no work is lost). |
+| An annotator lost their link | `make_annotators.py --site <url> --list` |
+| Remove an annotator | Supabase → Table editor → `annotators` → set `active` = false. Their earlier work is kept. |

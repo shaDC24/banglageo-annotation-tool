@@ -1,0 +1,30 @@
+# --- OS / editor cruft ---
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# --- Python (build_data.py) ---
+__pycache__/
+*.pyc
+*.pyo
+
+# --- Archives / bundles (large, regenerable) ---
+*.zip
+
+# --- Collected annotator outputs (data, not source) ---
+# Downloaded per-annotator result files and merged exports.
+*-annotations.csv
+all.csv
+responses*.csv
+person-*.csv
+[0-9]*.csv
+
+# --- Local env / secrets (if you ever split them out) ---
+.env
+*.key
+
+# NOTE: config.js is NOT ignored — the app needs it when deployed from this
+# repo. It holds a Supabase project URL + anon (public) key; rotate those in
+# the Supabase dashboard if this repo is made public. Never put a
+# service-role key in config.js.

@@ -1,135 +1,114 @@
-/* ============== Admin: combined view + CSV export (simple) ============== */
+/* Admin page: progress per annotator, Krippendorff's alpha, full export.
+   Needs the ADMIN token (from make_annotators.py). Kept only for this tab. */
 (function () {
   "use strict";
   const CFG = window.CONFIG, DIMS = CFG.DIMENSIONS;
-  const $ = (s, r = document) => r.querySelector(s);
-  const esc = (s) => String(s == null ? "" : s).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
-  let DATA = [], rows = [], online = false;
+  const $ = (s) => document.querySelector(s);
+  const esc = (s) => String(s == null ? "" : s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  let admin = sessionStorage.getItem("bg2_admin") || "";
+  let rows = [];
 
-  async function loadRows() {
-    if (CFG.SUPABASE_URL && CFG.SUPABASE_ANON_KEY && window.supabase) {
-      online = true;
-      const sb = window.supabase.createClient(CFG.SUPABASE_URL, CFG.SUPABASE_ANON_KEY);
-      const { data, error } = await sb.from("annotations").select("*").order("updated_at", { ascending: false });
-      if (error) throw error; return data || [];
-    }
-    const out = [];
-    for (let i = 0; i < localStorage.length; i++) {
-      const k = localStorage.key(i);
-      if (!k || k === "bgva_id" || k.indexOf("bgva_") !== 0) continue;
-      try { const o = JSON.parse(localStorage.getItem(k)); if (o && typeof o === "object") Object.values(o).forEach((r) => { if (r && r.response_key) out.push(r); }); } catch (e) {}
-    }
-    return out;
+  async function rpc(name, args) {
+    const r = await fetch(CFG.SUPABASE_URL.replace(/\/$/, "") + "/rest/v1/rpc/" + name, {
+      method: "POST", headers: { "Content-Type": "application/json", apikey: CFG.SUPABASE_ANON_KEY, Authorization: "Bearer " + CFG.SUPABASE_ANON_KEY },
+      body: JSON.stringify(args) });
+    const b = await r.json().catch(() => null);
+    if (!r.ok) throw new Error((b && b.message) || "HTTP " + r.status);
+    return b;
   }
-  const isDone = (r) => r && r.visual != null && r.knowledge != null && r.reasoning != null && r.language != null;
+
+  function login(msg) {
+    $("#wrap").innerHTML = `<div class="login"><h2 style="margin-top:0">Admin</h2>
+      ${!CFG.SUPABASE_URL ? `<p class="err">config.js-এ SUPABASE_URL নেই — admin page শুধু আসল database-এর সাথে কাজ করে।</p>` : ""}
+      <input id="tok" placeholder="admin token" type="password">${msg ? `<div class="err">${esc(msg)}</div>` : ""}
+      <button class="btn primary block" id="go">Open</button></div>`;
+    $("#go").onclick = () => { admin = $("#tok").value.trim(); sessionStorage.setItem("bg2_admin", admin); render(); };
+  }
+
+  // Krippendorff's alpha, ordinal metric, values 0..2. units: {unitId: [v, v, ...]}
+  function kAlpha(units) {
+    const vals = [0, 1, 2], o = vals.map(() => vals.map(() => 0));
+    Object.values(units).forEach((vs) => {
+      const m = vs.length; if (m < 2) return;
+      for (let i = 0; i < m; i++) for (let j = 0; j < m; j++) if (i !== j) o[vs[i]][vs[j]] += 1 / (m - 1);
+    });
+    const nc = vals.map((c) => vals.reduce((s, k) => s + o[c][k], 0)); const n = nc.reduce((a, b) => a + b, 0);
+    if (n < 2) return null;
+    const d2 = (c, k) => { const [a, b] = c <= k ? [c, k] : [k, c]; let s = 0; for (let g = a; g <= b; g++) s += nc[g]; s -= (nc[a] + nc[b]) / 2; return s * s; };
+    let Do = 0, De = 0;
+    vals.forEach((c) => vals.forEach((k) => { Do += o[c][k] * d2(c, k); De += nc[c] * nc[k] * d2(c, k); }));
+    if (De === 0) return null;
+    return 1 - (n - 1) * Do / De;
+  }
 
   async function render() {
-    $("#wrap").innerHTML = `<p style="color:var(--ink2)">Loading…</p>`;
-    try { DATA = DATA.length ? DATA : await fetch("data.json").then((r) => r.json()); rows = await loadRows(); }
-    catch (e) { $("#wrap").innerHTML = `<p style="color:var(--bad)">Could not load: ${esc(e.message || e)}</p>`; return; }
-    if (!online) {
-      $("#demoBanner").classList.remove("hidden");
-      const cb = $("#clearlocal"); if (cb) cb.style.display = "";
-    }
+    if (!admin) return login();
+    $("#wrap").innerHTML = "লোড হচ্ছে…";
+    let prog;
+    try { prog = await rpc("admin_progress", { p_admin: admin }); rows = await rpc("admin_export", { p_admin: admin }); }
+    catch (e) { sessionStorage.removeItem("bg2_admin"); admin = ""; return login(e.message === "not_admin" ? "ভুল admin token" : e.message); }
 
-    // keep only rows that belong to the CURRENT dataset (hide old test data)
-    const dsUids = new Set(DATA.map((p) => p.uid));
-    const allCount = rows.length;
-    rows = rows.filter((r) => dsUids.has(r.uid));
-    const hidden = allCount - rows.length;
-
-    const totalResp = DATA.reduce((s, p) => s + p.responses.length, 0);
-    const ids = [...new Set(rows.map((r) => r.id))];
-    const doneRows = rows.filter(isDone);
-
-    // agreement across ids on the same response_key
-    const byResp = {};
-    doneRows.forEach((r) => (byResp[r.response_key] = byResp[r.response_key] || []).push(r));
-    let dimPairs = 0, dimMatch = 0, multi = 0;
-    Object.values(byResp).forEach((list) => {
-      if (list.length < 2) return; multi++;
-      DIMS.forEach((d) => { const v = list.map((r) => r[d.key]); dimPairs++; if (v.every((x) => x === v[0])) dimMatch++; });
-    });
-
-    const kpi = (n, l) => `<div class="kpi"><div class="n">${n}</div><div class="l">${l}</div></div>`;
+    const tot = prog.totals || {};
     let html = `<div class="kpis">
-      ${kpi(doneRows.length, "responses scored")}
-      ${kpi(ids.length, "annotators (IDs)")}
-      ${kpi(totalResp, "responses in dataset")}
-      ${kpi(multi ? Math.round((dimMatch / dimPairs) * 100) + "%" : "—", "cross-ID agreement")}
-    </div>`;
-    if (hidden > 0) html += `<p style="color:var(--ink3);font-size:12.5px;margin:-4px 0 6px">${hidden} old row(s) from a previous dataset are hidden. Run <code>truncate table public.annotations;</code> in Supabase to remove them.</p>`;
+      <div class="kpi"><div class="n">${tot.bn || 0}</div><div class="l">বাংলা responses</div></div>
+      <div class="kpi"><div class="n">${tot.en || 0}</div><div class="l">English responses</div></div>
+      <div class="kpi"><div class="n">${rows.length}</div><div class="l">annotation rows</div></div>
+      <div class="kpi"><div class="n">${rows.filter((r) => r.flag).length}</div><div class="l">🚩 flagged</div></div></div>`;
 
-    html += `<h3 style="margin:22px 0 8px">Progress by ID</h3><table class="grid"><tr><th>ID</th><th>Scored</th><th>%</th><th>Highlights</th></tr>`;
-    ids.sort().forEach((pid) => {
-      const mine = rows.filter((r) => r.id === pid);
-      const d = mine.filter(isDone).length;
-      const hl = mine.reduce((s, r) => s + (Array.isArray(r.highlights) ? r.highlights.length : (r.highlights ? JSON.parse(r.highlights || "[]").length : 0)), 0);
-      html += `<tr><td><b>${esc(pid)}</b></td><td>${d}/${totalResp}</td><td>${Math.round((d / totalResp) * 100)}%</td><td>${hl}</td></tr>`;
+    html += `<h3>Progress</h3><table class="g"><tr><th>Annotator</th><th>বাংলা</th><th></th><th>English</th><th></th><th>🚩</th><th>Last save</th></tr>`;
+    (prog.annotators || []).forEach((a) => {
+      const pb = tot.bn ? Math.round(100 * a.bn / tot.bn) : 0, pe = tot.en ? Math.round(100 * a.en / tot.en) : 0;
+      html += `<tr><td><b>${esc(a.id)}</b> ${esc(a.name || "")}</td><td>${a.bn}/${tot.bn || 0}</td><td><div class="bar"><span style="width:${pb}%"></span></div></td>
+        <td>${a.en}/${tot.en || 0}</td><td><div class="bar"><span style="width:${pe}%"></span></div></td><td>${a.flags}</td>
+        <td>${a.last ? new Date(a.last).toLocaleString() : "—"}</td></tr>`;
     });
     html += `</table>`;
 
-    html += `<h3 style="margin:22px 0 8px">Latest annotations (${rows.length})</h3><table class="grid">
-      <tr><th>ID</th><th>Topic</th><th>Model</th><th>V</th><th>K</th><th>R</th><th>L</th><th>Σ</th><th>HL</th><th>Comment</th><th>Updated</th></tr>`;
-    rows.slice(0, 250).forEach((r) => {
-      const sum = ["visual", "knowledge", "reasoning", "language"].reduce((s, k) => s + (r[k] == null ? 0 : r[k]), 0);
-      const hl = Array.isArray(r.highlights) ? r.highlights.length : (r.highlights ? JSON.parse(r.highlights || "[]").length : 0);
-      const dt = r.updated_at ? new Date(r.updated_at).toLocaleString() : "";
-      html += `<tr><td>${esc(r.id)}</td><td>${esc(r.topic)}</td><td style="font-family:monospace;font-size:12px">${esc(r.model)}</td>
-        <td>${sc(r.visual)}</td><td>${sc(r.knowledge)}</td><td>${sc(r.reasoning)}</td><td>${sc(r.language)}</td>
-        <td><b>${isDone(r) ? sum : "–"}</b></td><td>${hl || ""}</td><td style="max-width:220px;font-size:12px">${esc(r.comment || "")}</td>
-        <td style="font-size:12px;color:var(--ink3)">${esc(dt)}</td></tr>`;
+    html += `<h3>Batches</h3><table class="g"><tr><th>Batch</th><th>Lang</th><th>Responses</th><th>Models</th></tr>` +
+      (prog.batches || []).map((b) => `<tr><td>${b.batch}</td><td>${b.lang}</td><td>${b.n}</td><td style="font-size:12px">${esc((b.models || []).join(", "))}</td></tr>`).join("") + `</table>`;
+
+    html += `<h3>Agreement (Krippendorff's α, ordinal; only responses scored by ≥2 annotators)</h3>
+      <table class="g"><tr><th>Lang</th><th>Units</th>${DIMS.map((d) => `<th>${esc(d.label)}</th>`).join("")}<th>Exact agreement</th></tr>`;
+    ["bn", "en"].forEach((L) => {
+      const mine = rows.filter((r) => r.lang === L);
+      const byResp = {}; mine.forEach((r) => (byResp[r.response_id] = byResp[r.response_id] || []).push(r));
+      const units = Object.values(byResp).filter((l) => l.length > 1);
+      let same = 0, pairs = 0;
+      const cells = DIMS.map((d) => {
+        const u = {}; units.forEach((l) => { const v = l.map((r) => r[d.key]).filter((x) => x != null); if (v.length > 1) { u[l[0].response_id] = v; pairs++; if (v.every((x) => x === v[0])) same++; } });
+        const a = kAlpha(u); return `<td>${a == null ? "—" : a.toFixed(3)}</td>`;
+      }).join("");
+      html += `<tr><td>${L}</td><td>${units.length}</td>${cells}<td>${pairs ? Math.round(100 * same / pairs) + "%" : "—"}</td></tr>`;
     });
-    html += `</table>`;
-    if (multi) html += `<p style="color:var(--ink2);font-size:13px;margin-top:10px">Agreement over ${multi} response(s) scored by ≥2 IDs: ${dimMatch}/${dimPairs} dimension scores identical.</p>`;
+    html += `</table><p class="hint">α ≥ 0.8 ভালো, 0.667–0.8 গ্রহণযোগ্য, তার নিচে হলে annotator-দের সাথে আলোচনা করুন।</p>`;
+
+    const dis = {}; rows.forEach((r) => (dis[r.response_id] = dis[r.response_id] || []).push(r));
+    const top = Object.values(dis).filter((l) => l.length > 1).map((l) => ({ l, spread: DIMS.reduce((s, d) => {
+      const v = l.map((r) => r[d.key]).filter((x) => x != null); return s + (v.length ? Math.max(...v) - Math.min(...v) : 0); }, 0) }))
+      .filter((x) => x.spread > 0).sort((a, b) => b.spread - a.spread).slice(0, 15);
+    html += `<h3>সবচেয়ে বেশি দ্বিমত (আলোচনার জন্য)</h3><table class="g"><tr><th>Response</th><th>Model</th>${DIMS.map((d) => `<th>${d.short}</th>`).join("")}<th>Comments</th></tr>` +
+      top.map(({ l }) => `<tr><td style="font-size:12px">${esc(l[0].response_id)}</td><td>${esc(l[0].model)}</td>${DIMS.map((d) => `<td>${l.map((r) => r[d.key] == null ? "–" : r[d.key]).join(" / ")}</td>`).join("")}
+        <td style="font-size:12px">${l.map((r) => r.comment ? esc(r.annotator_id + ": " + r.comment) : "").filter(Boolean).join("<br>")}</td></tr>`).join("") + `</table>`;
     $("#wrap").innerHTML = html;
   }
-  const sc = (v) => (v == null ? '<span style="color:var(--ink3)">–</span>' : v);
 
-  function outMap() {
-    const m = {}; DATA.forEach((p) => p.responses.forEach((resp) => (m[p.uid + "::" + resp.model] = resp.model_raw_output || ""))); return m;
-  }
-  function annotatedText(raw, hls) {
-    const n = raw.length; const cover = new Array(n).fill(null);
-    (hls || []).forEach((h) => { for (let i = h.start; i < h.end && i < n; i++) cover[i] = h.dim; });
-    let out = "", i = 0;
-    while (i < n) { const c = cover[i]; let j = i + 1; while (j < n && cover[j] === c) j++;
-      const seg = raw.slice(i, j); out += c ? `[${c.toUpperCase()}]${seg}[/${c.toUpperCase()}]` : seg; i = j; }
-    return out;
-  }
-  const evidence = (raw, hls, key) => (hls || []).filter((h) => h.dim === key).map((h) => raw.slice(h.start, h.end)).join("  |  ");
-
-  function toCSV() {
-    const cols = ["id", "uid", "topic", "model", "response_key", "visual", "knowledge", "reasoning", "language",
-      "comment", "visual_evidence", "knowledge_evidence", "reasoning_evidence", "language_evidence", "annotated_solution", "highlights", "updated_at"];
-    const q = (v) => { if (v == null) return ""; if (typeof v === "object") v = JSON.stringify(v); v = String(v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
-    const om = outMap();
+  function csv() {
+    const cols = ["annotator_id", "lang", "batch", "uid", "topic", "model", "response_id", ...DIMS.map((d) => d.key), "flag", "unsure", "comment",
+      ...DIMS.map((d) => d.key + "_evidence"), "highlights", "seconds", "text_changed", "gold_answer", "predicted_answer", "updated_at"];
+    const q = (v) => { if (v == null) return ""; if (typeof v === "object") v = JSON.stringify(v); v = String(v); return /[",\n\r]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
     const lines = [cols.join(",")];
     rows.forEach((r) => {
-      const hls = Array.isArray(r.highlights) ? r.highlights : (() => { try { return JSON.parse(r.highlights || "[]"); } catch (e) { return []; } })();
-      const raw = om[r.response_key] || "";
-      const row = { ...r,
-        visual_evidence: evidence(raw, hls, "visual"), knowledge_evidence: evidence(raw, hls, "knowledge"),
-        reasoning_evidence: evidence(raw, hls, "reasoning"), language_evidence: evidence(raw, hls, "language"),
-        annotated_solution: annotatedText(raw, hls) };
+      const row = Object.assign({}, r);
+      DIMS.forEach((d) => (row[d.key + "_evidence"] = (r.highlights || []).filter((h) => h.dim === d.key).map((h) => h.text).join("  |  ")));
       lines.push(cols.map((c) => q(row[c])).join(","));
     });
-    return "﻿" + lines.join("\r\n");
+    dl(new Blob(["﻿" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" }), "all_annotations_" + new Date().toISOString().slice(0, 10) + ".csv");
   }
-  function download() {
-    const blob = new Blob([toCSV()], { type: "text/csv;charset=utf-8" });
-    const a = document.createElement("a"); a.href = URL.createObjectURL(blob);
-    a.download = "all_annotations_" + new Date().toISOString().slice(0, 10) + ".csv"; a.click(); URL.revokeObjectURL(a.href);
-  }
+  function dl(blob, name) { const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name; a.click(); }
 
-  function clearLocal() {
-    if (!confirm("Delete ALL locally-saved annotations and IDs in THIS browser? This cannot be undone.")) return;
-    const kill = [];
-    for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k && k.indexOf("bgva") === 0) kill.push(k); }
-    kill.forEach((k) => localStorage.removeItem(k));
-    alert("Cleared " + kill.length + " local entries.");
-    render();
-  }
-  const cl = $("#clearlocal"); if (cl) cl.onclick = clearLocal;
-  $("#refresh").onclick = render; $("#export").onclick = download; render();
+  $("#refresh").onclick = render;
+  $("#csv").onclick = () => rows.length ? csv() : alert("কোনো annotation নেই");
+  $("#json").onclick = () => dl(new Blob([JSON.stringify(rows, null, 1)], { type: "application/json" }), "all_annotations.json");
+  window.__kAlpha = kAlpha;
+  render();
 })();

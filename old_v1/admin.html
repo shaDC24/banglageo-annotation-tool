@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Results — Bangla Geometry VLM</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Noto+Sans+Bengali:wght@400;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="topbar">
+    <div><h1>Results &amp; Agreement</h1><div class="sub">Bangla Geometry · VLM Evaluation</div></div>
+    <div class="spacer"></div>
+    <button class="btn" id="refresh">↻ Refresh</button>
+    <button class="btn" id="clearlocal" style="display:none">🗑 Clear local data</button>
+    <button class="btn primary" id="export">⬇ Export CSV</button>
+    <a class="btn ghost" href="index.html">← Back</a>
+  </div>
+  <div class="demo-banner hidden" id="demoBanner">Demo mode — showing annotations saved in <b>this</b> browser only.</div>
+  <div class="admin-wrap" id="wrap"><p style="color:var(--ink2)">Loading…</p></div>
+
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
+  <script src="config.js"></script>
+  <script src="admin.js"></script>
+</body>
+</html>

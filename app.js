@@ -1,428 +1,741 @@
-/* ====================================================================
-   Bangla Geometry VLM Evaluation — annotator app (simple, ID + CSV)
-   Enter an ID -> score every response -> highlight evidence ->
-   one comment box -> results download as <id>.csv (autosaved locally).
-   ==================================================================== */
+/* =====================================================================
+   BanglaGeo reasoning annotation — v2
+   - two tabs (Bangla / English reasoning), blinded + shuffled responses
+   - editable highlights (change dimension, delete, overlap allowed)
+   - every change saved to Supabase through a retrying local queue
+   - new responses uploaded later appear without redeploying
+   ===================================================================== */
 (function () {
   "use strict";
   const CFG = window.CONFIG;
   const DIMS = CFG.DIMENSIONS;
-  const dimByKey = (k) => DIMS.find((d) => d.key === k);
+  const DIM = Object.fromEntries(DIMS.map((d) => [d.key, d]));
+  const LANGS = CFG.LANGS;
+  const DEMO = !(CFG.SUPABASE_URL && CFG.SUPABASE_ANON_KEY);
   const $ = (s, r = document) => r.querySelector(s);
-  const esc = (s) => String(s == null ? "" : s).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
-  const KEY_ID = "bgva_id";
-  const bucket = (id) => "bgva_" + id;
+  const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const LS = {
+    get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
+    set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} },
+    del(k) { try { localStorage.removeItem(k); } catch (e) {} },
+  };
 
-  let DATA = [];
-  let id = null;             // the annotator's typed id
-  let sb = null;             // optional supabase client
-  let items = [];            // every (problem, response) to score
-  let ann = {};              // response_key -> record
-  let cur = 0;
-  let armed = null;
-  let saveTimer = null;
-  let grp = null;            // the annotator's group number
-  let startIdx = 0;          // index of the group's first problem in DATA
-  let mySeat = null;         // arrival order number (1,2,3,…)
+  /* =================== backend =================== */
+  function hash32(s) { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return h >>> 0; }
 
-  /* ---------------- init ---------------- */
-  async function init() {
-    DATA = window.DATA_INLINE || (await fetch("data.json").then((r) => r.json()));
-    if (CFG.SUPABASE_URL && CFG.SUPABASE_ANON_KEY && window.supabase) {
-      try { sb = window.supabase.createClient(CFG.SUPABASE_URL, CFG.SUPABASE_ANON_KEY); } catch (e) { sb = null; }
-    }
-    const saved = localStorage.getItem(KEY_ID);
-    if (saved) { id = saved; await start(); } else renderEntry();
+  const SupaAPI = {
+    async rpc(name, args) {
+      const r = await fetch(CFG.SUPABASE_URL.replace(/\/$/, "") + "/rest/v1/rpc/" + name, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", apikey: CFG.SUPABASE_ANON_KEY,
+                   Authorization: "Bearer " + CFG.SUPABASE_ANON_KEY },
+        body: JSON.stringify(args),
+      });
+      const txt = await r.text();
+      let body = null; try { body = txt ? JSON.parse(txt) : null; } catch (e) {}
+      if (!r.ok) { const err = new Error((body && (body.message || body.hint)) || ("HTTP " + r.status)); err.status = r.status; throw err; }
+      return body;
+    },
+    workload(t) { return this.rpc("get_workload", { p_token: t }); },
+    stamp(t) { return this.rpc("workload_stamp", { p_token: t }); },
+    save(t, rid, data) { return this.rpc("save_annotation", { p_token: t, p_response_id: rid, p_data: data }); },
+  };
+
+  // offline preview: data from demo/demo_data.json, saves in this browser
+  const MockAPI = {
+    data: null,
+    async load() { if (!this.data) this.data = await fetch("demo/demo_data.json", { cache: "no-store" }).then((r) => r.json()); return this.data; },
+    async workload(t) {
+      this.data = null; const d = await this.load();
+      const groups = {};
+      d.responses.forEach((r) => (groups[r.uid + "|" + r.lang] = groups[r.uid + "|" + r.lang] || []).push(r));
+      const responses = [];
+      Object.values(groups).forEach((g) => {
+        g.sort((a, b) => hash32(t + "|" + a.response_id) - hash32(t + "|" + b.response_id));
+        g.forEach((r, i) => responses.push({ response_id: r.response_id, uid: r.uid, lang: r.lang, ord: i + 1,
+          label: String.fromCharCode(65 + i), output: r.output, predicted_answer: r.predicted_answer,
+          text_hash: r.text_hash, batch: r.batch }));
+      });
+      const ann = LS.get("bg2demo_ann_" + t, {});
+      return { annotator: { id: t, name: t }, problems: d.problems, responses, annotations: Object.values(ann),
+               stamp: { n: d.responses.length, t: "demo" } };
+    },
+    async stamp() { const d = await fetch("demo/demo_data.json", { cache: "no-store" }).then((r) => r.json()); return { n: d.responses.length, t: "demo" }; },
+    async save(t, rid, data) {
+      await new Promise((r) => setTimeout(r, 120));
+      if (window.__failSaves) throw new Error("simulated network error");
+      const ann = LS.get("bg2demo_ann_" + t, {});
+      ann[rid] = Object.assign({}, data, { response_id: rid, updated_at: new Date().toISOString() });
+      LS.set("bg2demo_ann_" + t, ann);
+      return { ok: true, updated_at: ann[rid].updated_at };
+    },
+  };
+  const API = DEMO ? MockAPI : SupaAPI;
+
+  /* =================== state =================== */
+  let token = null, me = null;
+  let problems = [], probByUid = {}, responses = [], respById = {};
+  let recs = {};               // response_id -> annotation record
+  let stamp = null;
+  let lang = LANGS[0].key;
+  let cur = {};                // lang -> response_id
+  let queue = {};              // response_id -> {data, v}
+  let qVersion = 0, flushing = false, retryMs = 0, retryTimer = null, lastError = "";
+  let focusDim = null;         // dimension selected via keyboard
+  let seen = {};               // response_ids present at first load (for "new" badges)
+  let tick = null, lastActive = Date.now();
+  const qKey = () => "bg2_queue_" + token;
+
+  /* =================== boot / login =================== */
+  async function boot() {
+    const u = new URL(location.href);
+    const k = u.searchParams.get("k");
+    if (k) { LS.set("bg2_token", k); u.searchParams.delete("k"); history.replaceState(null, "", u.toString()); }
+    token = LS.get("bg2_token", null);
+    if (!token) return renderLogin();
+    await loadAll(true);
   }
 
-  /* ---------------- entry: just an ID ---------------- */
-  function renderEntry() {
-    $("#app").innerHTML = `
-      <div class="entry-wrap"><div class="entry-card">
-        <h2>Bangla Geometry VLM — Annotation</h2>
-        <p class="lead">Enter your ID to begin. Your scores save automatically and can be downloaded as <b>&lt;your-id&gt;.csv</b>.</p>
-        <div class="field"><label>Your ID</label><input type="text" id="idin" placeholder="e.g. person-7" value="${esc(id || "")}" autofocus></div>
-        <button class="btn primary" id="go">Start →</button>
-      </div></div>`;
-    const inp = $("#idin");
-    const go = () => {
-      const v = inp.value.trim();
-      if (!v) { alert("Please type your ID."); return; }
-      id = v; localStorage.setItem(KEY_ID, id); start();
+  function renderLogin(msg) {
+    $("#app").innerHTML = `<div class="login">
+      <h2 style="margin-top:0">BanglaGeo · Reasoning Annotation</h2>
+      <p style="color:var(--ink2);margin:0">আপনাকে দেওয়া <b>access code</b> লিখুন (অথবা ইমেইলে পাঠানো লিংকে ক্লিক করুন)।</p>
+      ${DEMO ? `<p class="hint">ডেমো মোড: যেকোনো নাম লিখুন, সব কাজ শুধু এই ব্রাউজারে সেভ হবে।</p>` : ""}
+      <input id="code" placeholder="access code" autocomplete="off">
+      ${msg ? `<div class="err">${esc(msg)}</div>` : ""}
+      <button class="btn primary block" id="go">শুরু করুন →</button></div>`;
+    const go = () => { const v = $("#code").value.trim(); if (!v) return; LS.set("bg2_token", v); token = v; loadAll(true); };
+    $("#go").onclick = go; $("#code").onkeydown = (e) => { if (e.key === "Enter") go(); }; $("#code").focus();
+  }
+
+  async function loadAll(first) {
+    let w;
+    try { w = await API.workload(token); }
+    catch (e) {
+      if (/invalid_token/.test(e.message)) { LS.del("bg2_token"); return renderLogin("এই code টি সঠিক নয়।"); }
+      $("#app").innerHTML = `<div class="center-msg">সার্ভারে পৌঁছানো যাচ্ছে না (${esc(e.message)}). <button class="btn" onclick="location.reload()">আবার চেষ্টা</button></div>`;
+      return;
+    }
+    me = w.annotator; stamp = w.stamp;
+    problems = (w.problems || []).slice().sort((a, b) => (a.sort_order - b.sort_order) || String(a.uid).localeCompare(b.uid));
+    probByUid = Object.fromEntries(problems.map((p) => [p.uid, p]));
+    responses = (w.responses || []).slice().sort((a, b) =>
+      (probByUid[a.uid].sort_order - probByUid[b.uid].sort_order) || a.ord - b.ord);
+    respById = Object.fromEntries(responses.map((r) => [r.response_id, r]));
+
+    const seenKey = "bg2_seen_" + token;
+    const prevSeen = LS.get(seenKey, null);
+    seen = prevSeen ? Object.fromEntries(prevSeen.map((x) => [x, 1])) : Object.fromEntries(responses.map((r) => [r.response_id, 1]));
+    if (!prevSeen) LS.set(seenKey, Object.keys(seen));
+
+    recs = {};
+    (w.annotations || []).forEach((a) => { if (respById[a.response_id]) recs[a.response_id] = normRec(a); });
+    queue = LS.get(qKey(), {});
+    Object.entries(queue).forEach(([rid, q]) => { if (respById[rid]) recs[rid] = normRec(Object.assign({ response_id: rid }, q.data)); });
+
+    const saved = LS.get("bg2_pos_" + token, {});
+    LANGS.forEach((L) => {
+      const list = listFor(L.key);
+      if (!list.length) return;
+      cur[L.key] = (saved[L.key] && respById[saved[L.key]]) ? saved[L.key]
+        : (list.find((r) => !isDone(recs[r.response_id])) || list[0]).response_id;
+    });
+    lang = LS.get("bg2_tab_" + token, lang);
+    if (!listFor(lang).length) lang = (LANGS.find((L) => listFor(L.key).length) || LANGS[0]).key;
+
+    renderShell(); renderAll();
+    if (first) {
+      startTimers();
+      if (!LS.get("bg2_guide_seen_" + token, false)) { showGuide(); LS.set("bg2_guide_seen_" + token, true); }
+      flushQueue();
+    }
+  }
+
+  function normRec(a) {
+    return {
+      response_id: a.response_id,
+      visual: a.visual ?? null, knowledge: a.knowledge ?? null, reasoning: a.reasoning ?? null, language: a.language ?? null,
+      flag: !!a.flag, unsure: !!a.unsure, comment: a.comment || "",
+      highlights: Array.isArray(a.highlights) ? a.highlights : [],
+      text_hash: a.text_hash || null, seconds: a.seconds || 0, updated_at: a.updated_at || null,
     };
-    $("#go").onclick = go;
-    inp.onkeydown = (e) => { if (e.key === "Enter") go(); };
   }
+  function rec(rid) {
+    if (!recs[rid]) recs[rid] = normRec({ response_id: rid, text_hash: respById[rid].text_hash });
+    return recs[rid];
+  }
+  const isDone = (r) => !!r && DIMS.every((d) => r[d.key] != null);
+  const isStarted = (r) => !!r && (DIMS.some((d) => r[d.key] != null) || r.highlights.length || r.comment);
+  const listFor = (L) => responses.filter((r) => r.lang === L);
+  const probResponses = (uid, L) => responses.filter((r) => r.uid === uid && r.lang === L);
+  const curResp = () => respById[cur[lang]];
 
-  /* ---------------- load + build list ---------------- */
-  // ----- arrival-order seat assignment -----
-  async function assignSeat(theId) {
-    if (sb) {
-      try {
-        let { data } = await sb.from("assignments").select("seat").eq("id", theId).maybeSingle();
-        if (!data) {
-          await sb.from("assignments").upsert({ id: theId }, { onConflict: "id", ignoreDuplicates: true });
-          const res = await sb.from("assignments").select("seat").eq("id", theId).maybeSingle();
-          data = res.data;
-        }
-        if (data && data.seat != null) { try { localStorage.setItem("bgva_seat_" + theId, String(data.seat)); } catch (e) {} return data.seat; }
-      } catch (e) { console.error("seat via supabase failed, using local", e); }
-    }
-    // local fallback (per browser) — also used if the network call failed
+  /* =================== saving =================== */
+  // text_hash records which version of the response text the annotator saw.
+  // It is only updated when they explicitly confirm a changed text (ackChanged).
+  function markDirty(rid) {
+    const r = rec(rid);
+    if (!r.text_hash) r.text_hash = respById[rid].text_hash;
+    queue[rid] = { data: payload(r), v: ++qVersion };
+    LS.set(qKey(), queue);
+    setPill();
+    clearTimeout(markDirty._t);
+    markDirty._t = setTimeout(flushQueue, 600);
+  }
+  function payload(r) {
+    return { visual: r.visual, knowledge: r.knowledge, reasoning: r.reasoning, language: r.language,
+             flag: r.flag, unsure: r.unsure, comment: r.comment, highlights: r.highlights,
+             text_hash: r.text_hash, seconds: Math.round(r.seconds || 0) };
+  }
+  async function flushQueue() {
+    if (flushing) return;
+    flushing = true; setPill();
     try {
-      const cached = localStorage.getItem("bgva_seat_" + theId);
-      if (cached) return parseInt(cached, 10);
-      const next = (parseInt(localStorage.getItem("bgva_nextseat") || "0", 10)) + 1;
-      localStorage.setItem("bgva_nextseat", String(next));
-      localStorage.setItem("bgva_seat_" + theId, String(next));
-      return next;
-    } catch (e) { return 1; }
+      for (const rid of Object.keys(queue)) {
+        const item = queue[rid]; if (!item) continue;
+        try {
+          const res = await API.save(token, rid, item.data);
+          if (queue[rid] && queue[rid].v === item.v) { delete queue[rid]; LS.set(qKey(), queue); }
+          if (recs[rid] && res && res.updated_at) recs[rid].updated_at = res.updated_at;
+          retryMs = 0; lastError = "";
+        } catch (e) {
+          lastError = e.message || String(e);
+          if (/invalid_token/.test(lastError)) { flushing = false; LS.del("bg2_token"); return renderLogin("Access code বাতিল হয়েছে।"); }
+          retryMs = Math.min(retryMs ? retryMs * 2 : 3000, 60000);
+          clearTimeout(retryTimer); retryTimer = setTimeout(flushQueue, retryMs);
+          break;
+        }
+      }
+    } finally { flushing = false; setPill(); }
+    if (Object.keys(queue).length && !retryTimer) { retryTimer = setTimeout(flushQueue, 1500); }
+    else if (!Object.keys(queue).length) { clearTimeout(retryTimer); retryTimer = null; }
   }
-
-  async function start() {
-    const PPG = CFG.PERSONS_PER_GROUP || 3, PRG = CFG.PROBLEMS_PER_GROUP || 3;
-    const numGroups = Math.max(1, Math.ceil(DATA.length / PRG));
-    mySeat = await assignSeat(id);
-    grp = ((Math.ceil(mySeat / PPG) - 1) % numGroups) + 1;   // wrap if more people than slots
-    startIdx = (grp - 1) * PRG;
-    const myProblems = DATA.slice(startIdx, startIdx + PRG);
-    items = [];
-    myProblems.forEach((p) => p.responses.forEach((resp) => items.push({
-      uid: p.uid, topic: p.topic, problem: p.problem, options: p.options, diagram: p.diagram,
-      gold_answer: p.gold_answer, model: resp.model,
-      output: resp.model_raw_output, predicted: resp.predicted_answer,
-      response_key: p.uid + "::" + resp.model,
-    })));
-    if (!items.length) { $("#app").innerHTML = `<div class="entry-wrap"><div class="entry-card"><h2>No problems in the dataset</h2></div></div>`; return; }
-    ann = await load();
-    cur = items.findIndex((it) => !isDone(ann[it.response_key])); if (cur < 0) cur = 0;
-    renderShell(); renderItem();
+  function setPill() {
+    const p = $("#pill"); if (!p) return;
+    const n = Object.keys(queue).length;
+    if (!n) { p.className = "pill ok"; p.textContent = DEMO ? "✓ সেভ হয়েছে (ডেমো, এই ব্রাউজারে)" : "✓ সব সেভ হয়েছে"; p.title = ""; }
+    else if (lastError) { p.className = "pill err"; p.textContent = `⚠ ${n}টি সেভ বাকি — আবার চেষ্টা হচ্ছে`; p.title = lastError; }
+    else { p.className = "pill busy"; p.textContent = "সেভ হচ্ছে…"; p.title = ""; }
   }
+  window.addEventListener("beforeunload", (e) => {
+    commitTime();
+    if (Object.keys(queue).length) { flushQueue(); e.preventDefault(); e.returnValue = ""; }
+  });
 
-  async function load() {
-    if (sb) {
+  /* =================== timers: time-on-task + new-data poll =================== */
+  let shownAt = Date.now();
+  function commitTime() {
+    const r = curResp(); if (!r) return;
+    const now = Date.now();
+    const active = document.visibilityState === "visible" && now - lastActive < 120000;
+    if (active) rec(r.response_id).seconds = (rec(r.response_id).seconds || 0) + (now - shownAt) / 1000;
+    shownAt = now;
+  }
+  function startTimers() {
+    ["mousemove", "keydown", "scroll", "touchstart"].forEach((ev) => document.addEventListener(ev, () => (lastActive = Date.now()), { passive: true, capture: true }));
+    setInterval(commitTime, 5000);
+    setInterval(async () => {
       try {
-        const { data, error } = await sb.from("annotations").select("*").eq("id", id);
-        if (error) throw error; const m = {}; (data || []).forEach((r) => (m[r.response_key] = r)); return m;
-      } catch (e) { console.error(e); }
-    }
-    try { return JSON.parse(localStorage.getItem(bucket(id)) || "{}"); } catch (e) { return {}; }
+        const s = await API.stamp(token);
+        if (s && stamp && (s.n !== stamp.n || s.t !== stamp.t)) showNewBanner(s.n - stamp.n);
+      } catch (e) {}
+    }, (CFG.POLL_SECONDS || 90) * 1000);
   }
-  async function persist(r) {
-    const all = (() => { try { return JSON.parse(localStorage.getItem(bucket(id)) || "{}"); } catch (e) { return {}; } })();
-    all[r.response_key] = r; localStorage.setItem(bucket(id), JSON.stringify(all));
-    if (sb) { try { await sb.from("annotations").upsert(r, { onConflict: "id,response_key" }); } catch (e) { console.error(e); return false; } }
-    return true;
-  }
-
-  function isDone(r) { return r && r.visual != null && r.knowledge != null && r.reasoning != null && r.language != null; }
-  function donecount() { return items.filter((it) => isDone(ann[it.response_key])).length; }
-  function rec(key) {
-    if (!ann[key]) {
-      const it = items.find((i) => i.response_key === key);
-      ann[key] = {
-        id: id, response_key: key, uid: it.uid, topic: it.topic, model: it.model,
-        visual: null, knowledge: null, reasoning: null, language: null,
-        comment: "", highlights: [],
-      };
-    }
-    return ann[key];
+  function showNewBanner(diff) {
+    const b = $("#newBanner"); if (!b) return;
+    b.innerHTML = `🆕 নতুন model response যোগ হয়েছে${diff > 0 ? ` (${diff}টি)` : ""}। আপনার কাজ সব সেভ থাকবে।
+      <button class="btn small primary" id="reloadData">এখন লোড করুন</button>`;
+    b.classList.remove("hidden"); $(".layout").classList.add("with-banner");
+    $("#reloadData").onclick = async () => { commitTime(); await flushQueue(); await loadAll(false); };
   }
 
-  /* ---------------- shell ---------------- */
+  /* =================== shell =================== */
   function renderShell() {
     $("#app").innerHTML = `
-      <div class="doc-layout">
-        <main class="doc-col"><div class="paper" id="paper"></div></main>
-        <aside class="score-col" id="scorecol"></aside>
+      <div class="top">
+        <div class="brand">BanglaGeo · Reasoning Annotation<small>${esc(me.name || me.id)}${DEMO ? " · ডেমো" : ""}</small></div>
+        <div class="tabs" id="tabs"></div>
+        <div class="spacer"></div>
+        <span class="pill" id="pill"></span>
+        <div class="menu"><button class="btn" id="menuBtn">☰ মেনু</button>
+          <div class="menu-list hidden" id="menuList">
+            <button data-a="guide">📖 নির্দেশিকা ও শর্টকাট</button>
+            <button data-a="csv">⬇ আমার annotation (CSV)</button>
+            <button data-a="report">⬇ রঙিন রিপোর্ট (HTML)</button>
+            <button data-a="logout">↩ লগ আউট</button>
+          </div></div>
       </div>
-      <div class="hl-toolbar hidden" id="hlbar"></div>`;
-    const nProb = (() => { const s = new Set(items.map((x) => x.uid)); return s.size; })();
-    const gLabel = grp ? ` · Group <b>${grp}</b> <span style="opacity:.6">(arrival #${mySeat})</span> · Problems <b>${startIdx + 1}–${startIdx + nProb}</b>` : "";
-    $("#whoBox").innerHTML =
-      `<span class="who">ID: <b>${esc(id)}</b>${gLabel}</span>
-       <button class="btn ghost" id="dl" style="margin-left:8px">⬇ ${esc(id)}.csv</button>
-       <button class="btn ghost" id="switch" style="margin-left:6px">Change ID</button>`;
-    $("#dl").onclick = downloadCSV;
-    $("#switch").onclick = () => { flush(true); localStorage.removeItem(KEY_ID); id = null; armed = null; renderEntry(); };
+      <div class="banner new hidden" id="newBanner"></div>
+      <div class="layout">
+        <div class="col" id="left"></div>
+        <div class="col" id="mid"></div>
+        <div class="col" id="right"></div>
+      </div>`;
+    $("#menuBtn").onclick = (e) => { e.stopPropagation(); $("#menuList").classList.toggle("hidden"); };
+    document.addEventListener("click", () => { const m = $("#menuList"); if (m) m.classList.add("hidden"); });
+    $("#menuList").onclick = (e) => {
+      const a = e.target.closest("button") && e.target.closest("button").dataset.a;
+      if (a === "guide") showGuide();
+      if (a === "csv") downloadCSV();
+      if (a === "report") downloadReport();
+      if (a === "logout") { commitTime(); flushQueue(); LS.del("bg2_token"); location.reload(); }
+    };
+    setPill();
   }
 
-  /* ---------------- item (document) ---------------- */
-  function renderItem() {
-    armed = null;
-    const it = items[cur]; rec(it.response_key);
-    const problemList = []; items.forEach((x) => { if (!problemList.includes(x.uid)) problemList.push(x.uid); });
-    const localP = problemList.indexOf(it.uid);
-    const pIndex = startIdx + localP + 1;          // global problem number
-    const modelNo = items.filter((x) => x.uid === it.uid).findIndex((x) => x.response_key === it.response_key) + 1;
-    const modelTot = items.filter((x) => x.uid === it.uid).length;
-    const imgSrc = (window.DIAGRAM_URIS && window.DIAGRAM_URIS[it.diagram]) || ("diagrams/" + it.diagram);
-
-    $("#paper").innerHTML = `
-      <div id="hlBanner" class="hl-banner hidden"></div>
-      <div class="doc-head">
-        <span class="tag topic">${esc(it.topic)}</span>
-        <span class="tag">Problem ${pIndex}<span style="opacity:.6"> · your ${localP + 1}/${problemList.length}</span></span>
-        <span class="tag model">Model ${modelNo}/${modelTot}: ${esc(it.model)}</span>
-      </div>
-      <div class="problem-text bn">${esc(it.problem)}</div>
-      <div class="diagram"><img src="${imgSrc}" alt="diagram" onerror="this.parentNode.style.display='none'"></div>
-      <div class="answers">
-        <div class="ans gold"><div class="k">Gold answer</div><div class="v bn">${esc(it.gold_answer || "—")}</div></div>
-        <div class="ans"><div class="k">Model's answer</div><div class="v bn">${esc(it.predicted || "—")}</div></div>
-      </div>
-      <div class="doc-divider"><span>Model's solution</span></div>
-      <div class="sol-hint">Score on the right. When you give <b>0</b> or <b>1</b>, highlight the text here that shows it.</div>
-      <div class="output" id="output"></div>`;
-    renderOutput(); renderScorePanel(); attachSelection();
-    const dc = $(".doc-col"); if (dc) dc.scrollTop = 0;
+  function renderTabs() {
+    $("#tabs").innerHTML = LANGS.map((L) => {
+      const list = listFor(L.key); const done = list.filter((r) => isDone(recs[r.response_id])).length;
+      return `<button class="tab ${L.key === lang ? "on" : ""}" data-l="${L.key}" ${list.length ? "" : "disabled"}>${esc(L.label)}
+        <span class="cnt">${done}/${list.length}</span></button>`;
+    }).join("");
+    $("#tabs").querySelectorAll(".tab").forEach((b) => (b.onclick = () => switchTab(b.dataset.l)));
+  }
+  function switchTab(L) {
+    if (L === lang || !listFor(L).length) return;
+    commitTime(); leaveResponse();
+    lang = L; LS.set("bg2_tab_" + token, lang); focusDim = null; hideBar(); hidePop();
+    renderAll();
   }
 
-  /* ---------------- side panel ---------------- */
-  function renderScorePanel() {
-    const it = items[cur]; const r = rec(it.response_key);
-    const done = donecount(), total = items.length, pct = Math.round((done / total) * 100);
-    $("#scorecol").innerHTML = `
-      <div class="sp-nav">
-        <button class="btn ghost" id="spPrev">←</button>
-        <div class="sp-pos">Response <b>${cur + 1}</b> / ${total}</div>
-        <button class="btn ghost" id="spNext">→</button>
-      </div>
-      <div class="progress-box"><div class="bar"><span style="width:${pct}%"></span></div>
-        <div class="lbl">${done}/${total} done · ${pct}%</div></div>
-      <div id="dims"></div>
-      <div class="score-dim"><div class="dh"><span class="dname">Your comment</span></div>
-        <textarea id="comment" placeholder="Anything you want to say about this response…">${esc(r.comment || "")}</textarea></div>
-      <button class="btn primary block" id="saveNext">Save &amp; next →</button>
-      <button class="btn block" id="dl2" style="margin-top:8px">⬇ ${esc(id)}.csv</button>
-      <button class="btn block" id="report" style="margin-top:6px">⬇ Colored report (HTML)</button>
-      <details class="jump"><summary>Jump to a response</summary><div id="jumpList"></div></details>`;
-    $("#spPrev").onclick = () => { flush(); go(cur - 1); };
-    $("#spNext").onclick = () => { flush(); go(cur + 1); };
-    $("#saveNext").onclick = async () => { await flush(true); go(cur + 1); };
-    $("#dl2").onclick = downloadCSV;
-    $("#report").onclick = downloadReport;
-    $("#comment").oninput = () => { r.comment = $("#comment").value; queueSave(); };
-    renderDims(); buildJump();
-  }
+  function renderAll() { renderTabs(); renderLeft(); renderMid(); renderRight(); savePos(); shownAt = Date.now(); }
+  function savePos() { const s = LS.get("bg2_pos_" + token, {}); s[lang] = cur[lang]; LS.set("bg2_pos_" + token, s); }
 
-  function renderDims() {
-    const it = items[cur]; const r = rec(it.response_key);
-    const host = $("#dims"); host.innerHTML = "";
-    DIMS.forEach((d) => {
-      const val = r[d.key];
-      const isErr = val === 0 || val === 1;
-      const cnt = (r.highlights || []).filter((h) => h.dim === d.key).length;
-      const el = document.createElement("div");
-      el.className = "score-dim" + (armed === d.key ? " armed" : "");
-      el.dataset.dim = d.key;
-      el.innerHTML = `
-        <div class="dh"><span class="swatch" style="background:${d.color}"></span><span class="dname">${d.label}</span></div>
-        <p class="dq">${esc(d.question)}</p>
-        <div class="levels" data-dim="${d.key}">
-          ${[2, 1, 0].map((n) => `<button data-n="${n}" class="${val === n ? "on" : ""}" style="${val === n ? `background:${d.color};border-color:${d.color}` : ""}">${n}<span class="ll">${n === 2 ? "clean" : n === 1 ? "partial" : "severe"}</span></button>`).join("")}
+  /* =================== left: problem =================== */
+  function diagramURL(name) {
+    if (!name) return "";
+    if (CFG.DIAGRAM_BASE) return CFG.DIAGRAM_BASE.replace(/\/?$/, "/") + encodeURIComponent(name);
+    if (DEMO) return "demo/diagrams/" + encodeURIComponent(name);
+    return CFG.SUPABASE_URL.replace(/\/$/, "") + "/storage/v1/object/public/diagrams/" + encodeURIComponent(name);
+  }
+  function renderLeft() {
+    const r = curResp(); const p = probByUid[r.uid];
+    const pIdx = problems.findIndex((x) => x.uid === p.uid);
+    const siblings = probResponses(p.uid, lang);
+    const img = diagramURL(p.diagram);
+    const plist = problems.map((q, i) => {
+      const rs = probResponses(q.uid, lang); if (!rs.length) return "";
+      const d = rs.filter((x) => isDone(recs[x.response_id])).length;
+      return `<div class="pi ${q.uid === p.uid ? "cur" : ""}" data-u="${esc(q.uid)}"><span>P${i + 1} · ${esc(q.topic || "")}</span><span class="st">${d}/${rs.length}${d === rs.length ? " ✓" : ""}</span></div>`;
+    }).join("");
+    $("#left").innerHTML = `
+      <div class="card">
+        <div class="kicker">Problem ${pIdx + 1}/${problems.length}<span class="tag">${esc(p.topic || "")}</span>${p.class_level ? `<span class="tag">${esc(p.class_level)}</span>` : ""}</div>
+        <div class="problem-text bn">${esc(p.problem)}</div>
+        ${p.options ? `<div class="opts bn">${esc(p.options)}</div>` : ""}
+        ${img ? `<div class="diagram" id="diag" title="বড় করে দেখতে ক্লিক করুন"><img src="${img}" alt="diagram" onerror="this.parentNode.style.display='none'"></div>` : ""}
+        <div class="gold"><b>Gold answer</b><span class="bn">${esc(p.gold_answer || "—")}</span></div>
+      </div>
+      <div class="card">
+        <div class="kicker">এই প্রশ্নের responses (${siblings.length})</div>
+        <div class="chips">${siblings.map((s) => {
+          const rr = recs[s.response_id];
+          const cls = isDone(rr) ? "done" : isStarted(rr) ? "partial" : "";
+          return `<button class="chip ${cls} ${s.response_id === r.response_id ? "cur" : ""}" data-r="${esc(s.response_id)}" title="Response ${s.label}">${s.label}
+            ${rr && rr.flag ? '<span class="fl">🚩</span>' : ""}${!seen[s.response_id] ? '<span class="nw">new</span>' : ""}</button>`;
+        }).join("")}</div>
+        <div class="pnav">
+          <button class="btn" id="pPrev" ${pIdx <= 0 ? "disabled" : ""}>← আগের প্রশ্ন</button>
+          <button class="btn" id="pNext" ${pIdx >= problems.length - 1 ? "disabled" : ""}>পরের প্রশ্ন →</button>
         </div>
-        <div class="level-desc">${val != null ? esc(d.levels[val]) : "&nbsp;"}</div>
-        <div class="err-extra ${isErr ? "" : "hidden"}">
-          <button class="hl-btn ${armed === d.key ? "on" : ""}" data-arm="${d.key}" style="--c:${d.color}">
-            ${armed === d.key ? "✏️ Selecting… click text in the solution" : "✏️ Highlight the evidence"}${cnt ? ` · ${cnt}` : ""}
-          </button>
-        </div>`;
-      host.appendChild(el);
-      el.querySelector(".levels").onclick = (e) => {
-        const b = e.target.closest("button"); if (!b) return;
-        const n = +b.dataset.n; r[d.key] = n;
-        if (n === 0 || n === 1) armed = d.key; else if (armed === d.key) armed = null;
-        renderDims(); updateBanner(); refreshProgress(); queueSave();
-      };
-      const hb = el.querySelector(".hl-btn");
-      if (hb) hb.onclick = () => { armed = armed === d.key ? null : d.key; renderDims(); updateBanner(); };
+        <details class="plist"><summary>সব প্রশ্নের তালিকা</summary>${plist}</details>
+      </div>`;
+    $("#left").querySelectorAll(".chip").forEach((c) => (c.onclick = () => goTo(c.dataset.r)));
+    $("#left").querySelectorAll(".pi").forEach((c) => (c.onclick = () => goProblem(c.dataset.u)));
+    $("#pPrev").onclick = () => goProblem(problems[pIdx - 1].uid);
+    $("#pNext").onclick = () => goProblem(problems[pIdx + 1].uid);
+    const dg = $("#diag"); if (dg) dg.onclick = () => openModal(`<img src="${img}" alt="diagram">`, true);
+  }
+  function goProblem(uid) {
+    const rs = probResponses(uid, lang); if (!rs.length) return;
+    goTo((rs.find((x) => !isDone(recs[x.response_id])) || rs[0]).response_id);
+  }
+
+  /* =================== middle: solution text =================== */
+  function renderMid() {
+    const r = curResp(); const R = rec(r.response_id);
+    relocateHighlights(r, R);
+    const changed = R.text_hash && R.text_hash !== r.text_hash && isStarted(R);
+    $("#mid").innerHTML = `
+      <div class="card">
+        <div class="resp-head">
+          <h2>Response ${esc(r.label)}</h2>
+          <span class="tag">${lang === "bn" ? "বাংলা reasoning" : "English reasoning"}</span>
+          ${!seen[r.response_id] ? '<span class="tag" style="background:#ecfdf5;color:#059669">নতুন</span>' : ""}
+          <span class="spacer"></span>
+          <span class="pred">Model's answer: <b class="bn">${esc(r.predicted_answer || "—")}</b></span>
+        </div>
+        ${changed ? `<div class="banner warn" style="margin:10px 0 0">⚠ আপনি annotate করার পর এই response-এর লেখা বদলেছে (model আবার চালানো হয়েছে)।
+          Highlight আর নম্বরগুলো একবার মিলিয়ে নিন।<button class="btn small" id="ackChanged">✓ মিলিয়ে দেখেছি</button></div>` : ""}
+        <div class="sol bn" id="sol"></div>
+        <div class="hint">লেখা select করে <b>V/K/R/L</b> বাটন (বা কীবোর্ডে <kbd>V</kbd><kbd>K</kbd><kbd>R</kbd><kbd>L</kbd>) চাপলে highlight হবে।
+          Highlight-এ ক্লিক করলে dimension বদলানো বা মুছে ফেলা যাবে।</div>
+      </div>`;
+    renderSolution();
+    const ack = $("#ackChanged");
+    if (ack) ack.onclick = () => { R.text_hash = r.text_hash; markDirty(r.response_id); renderMid(); };
+    $("#mid").scrollTop = 0;
+  }
+
+  // highlights whose text no longer matches (response re-run) are moved to the nearest match
+  function relocateHighlights(r, R) {
+    const raw = r.output || "";
+    R.highlights.forEach((h) => {
+      h.lost = false;
+      if (raw.slice(h.start, h.end) === h.text) return;
+      let best = -1, bd = Infinity, i = raw.indexOf(h.text);
+      while (i >= 0 && h.text) { const d = Math.abs(i - h.start); if (d < bd) { bd = d; best = i; } i = raw.indexOf(h.text, i + 1); }
+      if (best >= 0) { h.start = best; h.end = best + h.text.length; } else h.lost = true;
     });
-    updateBanner();
   }
 
-  function refreshProgress() {
-    const done = donecount(), total = items.length, pct = Math.round((done / total) * 100);
-    const bar = $(".progress-box .bar > span"); if (bar) bar.style.width = pct + "%";
-    const lbl = $(".progress-box .lbl"); if (lbl) lbl.textContent = `${done}/${total} done · ${pct}%`;
-  }
-
-  function buildJump() {
-    const seen = []; items.forEach((x) => { if (!seen.find((s) => s.uid === x.uid)) seen.push({ uid: x.uid, topic: x.topic }); });
-    let html = "";
-    seen.forEach((g, gi) => {
-      html += `<div class="jg">${esc(g.topic)} · P${startIdx + gi + 1}</div>`;
-      items.forEach((it, i) => { if (it.uid !== g.uid) return;
-        html += `<div class="ji ${i === cur ? "active" : ""} ${isDone(ann[it.response_key]) ? "done" : ""}" data-i="${i}"><span class="dot"></span>${esc(it.model)}</div>`;
-      });
-    });
-    const jl = $("#jumpList"); jl.innerHTML = html;
-    jl.querySelectorAll(".ji").forEach((el) => (el.onclick = () => { flush(); go(+el.dataset.i); }));
-  }
-
-  function updateBanner() {
-    const b = $("#hlBanner"); if (!b) return;
-    if (!armed) { b.classList.add("hidden"); return; }
-    const d = dimByKey(armed);
-    b.style.background = d.colorSoft; b.style.borderColor = d.color; b.style.color = "#0f172a";
-    b.innerHTML = `<b style="color:${d.color}">✏️ ${d.label}</b> — select the text in the solution that shows this error.
-      <button class="done-hl" id="doneHl">Done</button>`;
-    b.classList.remove("hidden");
-    $("#doneHl").onclick = () => { armed = null; renderDims(); };
-  }
-
-  function go(i) { if (i < 0 || i >= items.length) return; cur = i; renderItem(); }
-
-  /* ---------------- highlight ---------------- */
-  function renderOutput() {
-    const it = items[cur]; const r = rec(it.response_key);
-    const raw = it.output || ""; const n = raw.length;
-    const hls = r.highlights || [];
-    const cover = new Array(n).fill(-1);
-    hls.forEach((h, idx) => { for (let i = h.start; i < h.end && i < n; i++) cover[i] = idx; });
-    let html = "", i = 0;
-    while (i < n) {
-      const c = cover[i]; let j = i + 1; while (j < n && cover[j] === c) j++;
-      const seg = esc(raw.slice(i, j));
-      if (c >= 0) { const d = dimByKey(hls[c].dim); html += `<mark data-hl="${c}" title="${d.label} — click to remove" style="background:${d.colorSoft};box-shadow:inset 0 -2.5px 0 ${d.color};color:#0f172a">${seg}</mark>`; }
-      else html += seg;
-      i = j;
-    }
-    const out = $("#output"); out.innerHTML = html;
-    out.querySelectorAll("mark").forEach((mk) => (mk.onclick = (e) => {
-      e.stopPropagation(); const idx = +mk.dataset.hl; r.highlights.splice(idx, 1);
-      renderOutput(); renderDims(); queueSave();
-    }));
-  }
-  function offsetWithin(container, node, nodeOffset) {
-    const range = document.createRange(); range.selectNodeContents(container); range.setEnd(node, nodeOffset);
-    return range.toString().length;
-  }
-  function attachSelection() {
-    const out = $("#output"); const bar = $("#hlbar");
-    const hide = () => bar.classList.add("hidden");
-    out.addEventListener("mouseup", () => {
-      setTimeout(() => {
-        const sel = window.getSelection();
-        if (!sel || sel.isCollapsed || !sel.rangeCount) { hide(); return; }
-        const rg = sel.getRangeAt(0);
-        if (!out.contains(rg.startContainer) || !out.contains(rg.endContainer)) { hide(); return; }
-        const s = offsetWithin(out, rg.startContainer, rg.startOffset);
-        const e = offsetWithin(out, rg.endContainer, rg.endOffset);
-        const start = Math.min(s, e), end = Math.max(s, e);
-        if (end - start < 1) { hide(); return; }
-        if (armed) {
-          const r = rec(items[cur].response_key);
-          r.highlights.push({ dim: armed, start, end, text: (items[cur].output || "").slice(start, end) });
-          sel.removeAllRanges(); hide(); renderOutput(); renderDims(); queueSave(); return;
+  // fold runs of repeated lines / blocks (degenerate loops) — offsets are untouched
+  function foldRanges(raw) {
+    const lines = []; let pos = 0;
+    raw.split("\n").forEach((ln) => { const t = ln.trim().replace(/^\d+[.)]\s*/, ""); if (t) lines.push({ t, s: pos, e: pos + ln.length }); pos += ln.length + 1; });
+    const out = []; let i = 0;
+    while (i < lines.length) {
+      let best = null;
+      for (let k = 1; k <= 6 && i + 2 * k <= lines.length; k++) {
+        let reps = 1;
+        while (i + (reps + 1) * k <= lines.length) {
+          let same = true; for (let j = 0; j < k; j++) if (lines[i + j].t !== lines[i + reps * k + j].t) { same = false; break; }
+          if (!same) break; reps++;
         }
-        bar.innerHTML = DIMS.map((d) => `<button title="${d.label}" data-k="${d.key}" style="background:${d.color}">${d.label[0]}</button>`).join("") + `<button class="x" title="cancel">✕</button>`;
-        bar.classList.remove("hidden");
-        const bw = bar.offsetWidth || 180, bh = bar.offsetHeight || 40;
-        const rr = rg.getBoundingClientRect();
-        let left = Math.min(rr.left + window.scrollX, window.scrollX + document.documentElement.clientWidth - bw - 8);
-        left = Math.max(8, left);
-        let top = rr.top + window.scrollY - bh - 8; if (rr.top < bh + 12) top = rr.bottom + window.scrollY + 8;
-        bar.style.left = left + "px"; bar.style.top = top + "px";
-        bar.querySelectorAll("button").forEach((b) => (b.onclick = () => {
-          if (b.dataset.k) {
-            const r = rec(items[cur].response_key);
-            r.highlights.push({ dim: b.dataset.k, start, end, text: (items[cur].output || "").slice(start, end) });
-            renderOutput(); renderDims(); queueSave();
-          }
-          sel.removeAllRanges(); hide();
-        }));
-      }, 10);
-    });
-    document.addEventListener("mousedown", (e) => { if (!bar.contains(e.target)) hide(); });
-  }
-
-  /* ---------------- saving + CSV ---------------- */
-  function setSave(cls, txt) { const p = $("#savePill"); if (!p) return; p.className = "save-pill " + cls; p.textContent = txt; }
-  function queueSave() { clearTimeout(saveTimer); setSave("saving", "Saving…"); saveTimer = setTimeout(() => doSave(), 500); }
-  async function doSave() {
-    const it = items[cur]; if (!it) return; const r = rec(it.response_key); r.updated_at = new Date().toISOString();
-    const ok = await persist(r);
-    setSave(ok ? "ok" : "err", ok ? (sb ? "Saved ✓" : "Saved ✓ (local)") : "Save failed ⚠");
-  }
-  async function flush(force) { clearTimeout(saveTimer); if (force) await doSave(); else doSave(); }
-  window.addEventListener("beforeunload", () => { try { doSave(); } catch (e) {} });
-
-  /* ---- helpers to serialise highlights with the full text ---- */
-  function outputFor(key) { const it = items.find((i) => i.response_key === key); return it ? (it.output || "") : ""; }
-  // full solution text with each highlighted span wrapped in [DIM]…[/DIM]
-  function annotatedText(raw, hls) {
-    const n = raw.length; const cover = new Array(n).fill(null);
-    (hls || []).forEach((h) => { for (let i = h.start; i < h.end && i < n; i++) cover[i] = h.dim; });
-    let out = "", i = 0;
-    while (i < n) { const c = cover[i]; let j = i + 1; while (j < n && cover[j] === c) j++;
-      const seg = raw.slice(i, j); out += c ? `[${c.toUpperCase()}]${seg}[/${c.toUpperCase()}]` : seg; i = j; }
+        if (reps >= 3 && (!best || reps * k > best.reps * best.k)) best = { k, reps };
+      }
+      if (best) {
+        const s = lines[i + best.k].s, e = lines[i + best.reps * best.k - 1].e;
+        out.push({ s, e, n: best.reps - 1 });
+        i += best.reps * best.k;
+      } else i++;
+    }
     return out;
   }
-  function evidence(raw, hls, key) { return (hls || []).filter((h) => h.dim === key).map((h) => raw.slice(h.start, h.end)).join("  |  "); }
-  function nonEmpty(r) { return r && (r.visual != null || r.knowledge != null || r.reasoning != null || r.language != null || (r.highlights && r.highlights.length) || r.comment); }
 
+  function renderSolution() {
+    const r = curResp(); const R = rec(r.response_id);
+    const raw = r.output || ""; const n = raw.length;
+    const hls = R.highlights.filter((h) => !h.lost);
+    const folds = foldRanges(raw);
+    const cuts = new Set([0, n]);
+    hls.forEach((h) => { cuts.add(Math.max(0, Math.min(n, h.start))); cuts.add(Math.max(0, Math.min(n, h.end))); });
+    folds.forEach((f) => { cuts.add(f.s); cuts.add(f.e); });
+    const pts = [...cuts].sort((a, b) => a - b);
+    const openFold = renderSolution.open || {};
+    let html = "", fi = 0, inFold = null;
+    for (let i = 0; i < pts.length - 1; i++) {
+      const a = pts[i], b = pts[i + 1]; if (a === b) continue;
+      while (fi < folds.length && folds[fi].e <= a) fi++;
+      const f = folds[fi] && folds[fi].s <= a && b <= folds[fi].e ? folds[fi] : null;
+      if (inFold && inFold !== f) { html += "</span>"; inFold = null; }
+      if (f && inFold !== f) {
+        const key = r.response_id + "@" + f.s;
+        html += `<span class="fold ${openFold[key] ? "" : "collapsed"}" data-fold="${esc(key)}" data-label="↻ এই অংশটা আরও ${f.n} বার হুবহু repeat হয়েছে — দেখতে ক্লিক করুন">`;
+        inFold = f;
+      }
+      const covering = R.highlights.map((h, idx) => ({ h, idx })).filter((x) => !x.h.lost && x.h.start <= a && x.h.end >= b);
+      const seg = esc(raw.slice(a, b));
+      if (covering.length) {
+        const top = DIM[covering[covering.length - 1].h.dim];
+        const title = covering.map((x) => DIM[x.h.dim].label).join(" + ");
+        html += `<mark class="${covering.length > 1 ? "multi" : ""}" data-idx="${covering.map((x) => x.idx).join(",")}" title="${esc(title)} — ক্লিক করে বদলান/মুছুন"
+          style="background:${top.soft};box-shadow:inset 0 -2.5px 0 ${top.color}">${seg}</mark>`;
+      } else html += `<span>${seg}</span>`;
+    }
+    if (inFold) html += "</span>";
+    const sol = $("#sol"); sol.innerHTML = html;
+    sol.querySelectorAll(".fold").forEach((el) => (el.onclick = (e) => {
+      if (e.target !== el) return;
+      const o = renderSolution.open = renderSolution.open || {}; o[el.dataset.fold] = !o[el.dataset.fold];
+      el.classList.toggle("collapsed");
+    }));
+    sol.querySelectorAll("mark").forEach((m) => (m.onclick = (e) => {
+      const sel = window.getSelection(); if (sel && !sel.isCollapsed) return;
+      e.stopPropagation(); openPop(m, m.dataset.idx.split(",").map(Number));
+    }));
+  }
+
+  /* ---------- selection -> floating bar ---------- */
+  let pendingSel = null;
+  function offsetIn(container, node, off) {
+    const rg = document.createRange(); rg.selectNodeContents(container); rg.setEnd(node, off);
+    return rg.toString().length;
+  }
+  function readSelection() {
+    const sol = $("#sol"); const sel = window.getSelection();
+    if (!sol || !sel || sel.isCollapsed || !sel.rangeCount) return null;
+    const rg = sel.getRangeAt(0);
+    if (!sol.contains(rg.startContainer) || !sol.contains(rg.endContainer)) return null;
+    let s = offsetIn(sol, rg.startContainer, rg.startOffset), e = offsetIn(sol, rg.endContainer, rg.endOffset);
+    if (s > e) [s, e] = [e, s];
+    const raw = curResp().output || "";
+    [s, e] = snapGraphemes(raw, s, e);
+    while (s < e && /\s/.test(raw[s])) s++;
+    while (e > s && /\s/.test(raw[e - 1])) e--;
+    if (e - s < 1) return null;
+    return { start: s, end: e, rect: rg.getBoundingClientRect() };
+  }
+  // never cut a Bangla letter (consonant + vowel sign / hasanta) in half
+  function snapGraphemes(raw, s, e) {
+    if (!window.Intl || !Intl.Segmenter) return [s, e];
+    const from = Math.max(0, s - 12), seg = new Intl.Segmenter("bn", { granularity: "grapheme" });
+    let ns = s, ne = e;
+    for (const g of seg.segment(raw.slice(from, Math.min(raw.length, e + 12)))) {
+      const a = from + g.index, b = a + g.segment.length;
+      if (a < s && s < b) ns = a;
+      if (a < e && e < b) ne = b;
+    }
+    return [ns, ne];
+  }
+  function showBarForSelection() {
+    const s = readSelection(); if (!s) { hideBar(); return; }
+    pendingSel = s;
+    const bar = $("#hlbar");
+    bar.innerHTML = DIMS.map((d) => `<button data-k="${d.key}" style="background:${d.color}" title="${esc(d.label)}">${d.short} · ${esc(d.label_bn)}</button>`).join("")
+      + `<button class="x" title="বাতিল">✕</button>`;
+    bar.classList.remove("hidden");
+    const bw = bar.offsetWidth, bh = bar.offsetHeight;
+    let left = Math.max(8, Math.min(s.rect.left + window.scrollX, window.scrollX + document.documentElement.clientWidth - bw - 8));
+    let top = s.rect.top + window.scrollY - bh - 8; if (s.rect.top < bh + 70) top = s.rect.bottom + window.scrollY + 8;
+    bar.style.left = left + "px"; bar.style.top = top + "px";
+    bar.querySelectorAll("button").forEach((b) => (b.onmousedown = (e) => e.preventDefault()));
+    bar.querySelectorAll("button").forEach((b) => (b.onclick = () => { if (b.dataset.k) addHighlight(b.dataset.k); else { window.getSelection().removeAllRanges(); hideBar(); } }));
+  }
+  function hideBar() { pendingSel = null; const b = $("#hlbar"); if (b) b.classList.add("hidden"); }
+  function addHighlight(dim) {
+    const s = pendingSel || readSelection(); if (!s) return;
+    const r = curResp(); const R = rec(r.response_id); const raw = r.output || "";
+    if (!R.highlights.some((h) => h.dim === dim && h.start === s.start && h.end === s.end))
+      R.highlights.push({ dim, start: s.start, end: s.end, text: raw.slice(s.start, s.end) });
+    window.getSelection().removeAllRanges(); hideBar();
+    markDirty(r.response_id); renderSolution(); renderRight();
+  }
+  let selTimer = null;
+  document.addEventListener("mouseup", (e) => { if ($("#hlbar").contains(e.target)) return; setTimeout(showBarForSelection, 10); });
+  document.addEventListener("keyup", (e) => { if (e.shiftKey) setTimeout(showBarForSelection, 10); });
+  document.addEventListener("selectionchange", () => { clearTimeout(selTimer); selTimer = setTimeout(() => {
+    const s = window.getSelection(); if (s && !s.isCollapsed && "ontouchstart" in window) showBarForSelection();
+    if (!s || s.isCollapsed) { if (!$("#hlbar").matches(":hover")) hideBar(); }
+  }, 450); });
+
+  /* ---------- popover on an existing highlight ---------- */
+  function openPop(anchor, idxs) {
+    const r = curResp(); const R = rec(r.response_id);
+    const pop = $("#pop");
+    pop.innerHTML = `<div style="font-weight:600;margin-bottom:6px">এই অংশের highlight</div>` + idxs.map((i) => {
+      const h = R.highlights[i]; const d = DIM[h.dim];
+      return `<div class="pr" style="--c:${d.color};--cs:${d.soft}">
+        <div class="t bn">${esc(h.text)}</div>
+        <div class="row">${DIMS.map((x) => `<button data-i="${i}" data-k="${x.key}" class="${x.key === h.dim ? "on" : ""}"
+          style="${x.key === h.dim ? `background:${x.color};border-color:${x.color}` : `color:${x.color}`}" title="${esc(x.label)}">${x.short}</button>`).join("")}
+          <button class="del" data-del="${i}">🗑 মুছুন</button></div></div>`;
+    }).join("") + `<button class="btn small" id="popClose" style="width:100%">বন্ধ করুন</button>`;
+    pop.classList.remove("hidden");
+    const rc = anchor.getBoundingClientRect();
+    let left = Math.min(rc.left + window.scrollX, window.scrollX + document.documentElement.clientWidth - pop.offsetWidth - 8);
+    pop.style.left = Math.max(8, left) + "px"; pop.style.top = (rc.bottom + window.scrollY + 6) + "px";
+    pop.querySelectorAll("button[data-k]").forEach((b) => (b.onclick = () => {
+      R.highlights[+b.dataset.i].dim = b.dataset.k; markDirty(r.response_id); renderSolution(); renderRight(); hidePop();
+    }));
+    pop.querySelectorAll("button[data-del]").forEach((b) => (b.onclick = () => {
+      R.highlights.splice(+b.dataset.del, 1); markDirty(r.response_id); renderSolution(); renderRight(); hidePop();
+    }));
+    $("#popClose").onclick = hidePop;
+  }
+  function hidePop() { const p = $("#pop"); if (p) p.classList.add("hidden"); }
+  document.addEventListener("mousedown", (e) => { const p = $("#pop"); if (p && !p.contains(e.target) && !e.target.closest("mark")) hidePop(); });
+
+  /* =================== right: scores =================== */
+  function renderRight() {
+    const r = curResp(); const R = rec(r.response_id);
+    const list = listFor(lang); const i = list.findIndex((x) => x.response_id === r.response_id);
+    $("#right").innerHTML = `<div class="card">
+      <div class="kicker" style="margin-bottom:8px">Score · ${i + 1}/${list.length}</div>
+      ${DIMS.map((d) => {
+        const v = R[d.key]; const mine = R.highlights.map((h, idx) => ({ h, idx })).filter((x) => x.h.dim === d.key);
+        return `<div class="dim ${focusDim === d.key ? "focus" : ""}" style="--c:${d.color};--cs:${d.soft}" data-d="${d.key}">
+          <div class="dh"><span class="sw"></span>${esc(d.label)} <span style="font-weight:500;color:var(--ink3)">· ${esc(d.label_bn)}</span><kbd class="key">${d.short}</kbd></div>
+          <div class="q bn">${esc(d.question_bn)}</div>
+          <div class="lv">${[2, 1, 0].map((n) => `<button data-n="${n}" class="${v === n ? "on" : ""}">${n}<small>${n === 2 ? "no error" : n === 1 ? "partial" : "severe"}</small></button>`).join("")}</div>
+          <div class="ldesc">${v != null ? esc(d.levels[v]) : ""}</div>
+          ${(v === 0 || v === 1) && !mine.length ? `<div class="need-hl">✏️ ভুলটা কোথায়, লেখার মধ্যে highlight করুন</div>` : ""}
+          <div class="hls">${mine.map((x) => `<div class="hl-item ${x.h.lost ? "lost" : ""}">
+            <span class="tx bn" data-flash="${x.idx}" title="${esc(x.h.text)}">${x.h.lost ? "⚠ খুঁজে পাওয়া যায়নি: " : ""}“${esc(x.h.text)}”</span>
+            <button data-del="${x.idx}" title="মুছুন">✕</button></div>`).join("")}</div>
+        </div>`;
+      }).join("")}
+      <div class="checks">
+        <label><input type="checkbox" id="flag" ${R.flag ? "checked" : ""}> 🚩 review দরকার</label>
+        <label><input type="checkbox" id="unsure" ${R.unsure ? "checked" : ""}> 🤔 নিশ্চিত নই</label>
+      </div>
+      <textarea id="comment" class="bn" placeholder="মন্তব্য (ঐচ্ছিক)…">${esc(R.comment)}</textarea>
+      <div class="navbtns"><button class="btn" id="prev" ${i <= 0 ? "disabled" : ""}>← আগে</button>
+        <button class="btn primary" id="next">${i >= list.length - 1 ? "শেষ ✓" : "সেভ ও পরেরটা →"}</button></div>
+      <div class="hint">শর্টকাট: <kbd>V</kbd>/<kbd>K</kbd>/<kbd>R</kbd>/<kbd>L</kbd> বাছাই → <kbd>2</kbd>/<kbd>1</kbd>/<kbd>0</kbd>, <kbd>Enter</kbd> পরেরটা, <kbd>[</kbd> আগেরটা</div>
+    </div>`;
+    $("#right").querySelectorAll(".dim").forEach((el) => {
+      const k = el.dataset.d;
+      el.querySelectorAll(".lv button").forEach((b) => (b.onclick = () => setScore(k, +b.dataset.n)));
+      el.querySelector(".dh").onclick = () => { focusDim = focusDim === k ? null : k; renderRight(); };
+    });
+    $("#right").querySelectorAll("[data-del]").forEach((b) => (b.onclick = () => {
+      R.highlights.splice(+b.dataset.del, 1); markDirty(r.response_id); renderSolution(); renderRight();
+    }));
+    $("#right").querySelectorAll("[data-flash]").forEach((b) => (b.onclick = () => flashHighlight(+b.dataset.flash)));
+    $("#flag").onchange = (e) => { R.flag = e.target.checked; markDirty(r.response_id); renderLeft(); };
+    $("#unsure").onchange = (e) => { R.unsure = e.target.checked; markDirty(r.response_id); };
+    $("#comment").oninput = (e) => { R.comment = e.target.value; markDirty(r.response_id); };
+    $("#prev").onclick = () => step(-1);
+    $("#next").onclick = () => step(1);
+  }
+  function setScore(k, n) {
+    const r = curResp(); const R = rec(r.response_id);
+    R[k] = R[k] === n ? null : n;          // clicking the same value again clears it
+    focusDim = k; markDirty(r.response_id); renderRight(); renderTabs(); renderLeft();
+  }
+  function flashHighlight(idx) {
+    const m = [...document.querySelectorAll("#sol mark")].find((x) => x.dataset.idx.split(",").includes(String(idx)));
+    if (!m) return;
+    const f = m.closest(".fold.collapsed"); if (f) f.classList.remove("collapsed");
+    m.scrollIntoView({ block: "center", behavior: "smooth" });
+    m.classList.remove("flash"); void m.offsetWidth; m.classList.add("flash");
+  }
+
+  /* =================== navigation =================== */
+  function leaveResponse() {
+    const r = curResp(); if (!r) return;
+    const R = recs[r.response_id];
+    if (R && isStarted(R)) markDirty(r.response_id);   // persists time-on-task too
+  }
+  function goTo(rid) {
+    if (!respById[rid]) return;
+    commitTime(); leaveResponse(); hideBar(); hidePop();
+    seenNow(cur[lang]);
+    cur[lang] = rid; focusDim = null;
+    renderAll();
+  }
+  function seenNow(rid) {
+    if (!rid || seen[rid]) return; seen[rid] = 1; LS.set("bg2_seen_" + token, Object.keys(seen));
+  }
+  function step(d) {
+    const list = listFor(lang); const i = list.findIndex((x) => x.response_id === cur[lang]);
+    const j = i + d;
+    if (j < 0) return;
+    if (j >= list.length) {
+      const left = list.filter((x) => !isDone(recs[x.response_id])).length;
+      commitTime(); leaveResponse();
+      openModal(left ? `<h2>এই tab-এ আর ${left}টি response বাকি</h2><p>বাম পাশের তালিকা থেকে অসম্পূর্ণ (হলুদ বা সাদা) response গুলো খুলুন।</p>`
+                     : `<h2>🎉 এই tab-এর সব শেষ!</h2><p>ধন্যবাদ। অন্য tab-এ কাজ বাকি থাকলে সেটায় যান।</p>`);
+      return;
+    }
+    goTo(list[j].response_id);
+  }
+
+  document.addEventListener("keydown", (e) => {
+    if (!curResp() || !$("#modal").classList.contains("hidden")) { if (e.key === "Escape") closeModal(); return; }
+    const tag = (e.target.tagName || "").toLowerCase();
+    if (tag === "textarea" || tag === "input" || e.ctrlKey || e.metaKey || e.altKey) return;
+    const k = e.key.toLowerCase();
+    const dim = DIMS.find((d) => d.short.toLowerCase() === k);
+    if (dim) {
+      if (readSelection()) { addHighlight(dim.key); e.preventDefault(); return; }
+      focusDim = dim.key; renderRight(); e.preventDefault(); return;
+    }
+    if ((k === "0" || k === "1" || k === "2") && focusDim) {
+      const r = curResp(); rec(r.response_id)[focusDim] = null; setScore(focusDim, +k);
+      const nx = DIMS[DIMS.findIndex((d) => d.key === focusDim) + 1];
+      if (nx && rec(r.response_id)[nx.key] == null) { focusDim = nx.key; renderRight(); }
+      e.preventDefault(); return;
+    }
+    if (e.key === "Enter") { step(1); e.preventDefault(); }
+    if (e.key === "[") { step(-1); e.preventDefault(); }
+    if (e.key === "]") { step(1); e.preventDefault(); }
+    if (e.key === "Escape") { hideBar(); hidePop(); focusDim = null; renderRight(); }
+  });
+
+  /* =================== modal / guide =================== */
+  function openModal(html, bare) {
+    const m = $("#modal");
+    m.innerHTML = bare ? html : `<div class="box">${html}<div style="text-align:right;margin-top:14px"><button class="btn primary" id="mClose">ঠিক আছে</button></div></div>`;
+    m.classList.remove("hidden");
+    m.onclick = (e) => { if (e.target === m || bare) closeModal(); };
+    const c = $("#mClose"); if (c) c.onclick = closeModal;
+  }
+  function closeModal() { $("#modal").classList.add("hidden"); }
+  function showGuide() {
+    openModal(`<h2>নির্দেশিকা</h2>
+      <p>প্রতিটি প্রশ্নের জন্য কয়েকটি AI মডেলের সমাধান দেখানো হবে। মডেলের নাম লুকানো আছে (Response A, B, C…), আর ক্রম প্রত্যেক annotator-এর জন্য আলাদা।
+      উপরের <b>দুটি tab</b>-এ বাংলা ও ইংরেজি reasoning আলাদা আছে, দুটোই করতে হবে।</p>
+      <ol>
+        <li>বাম পাশে প্রশ্ন, চিত্র (ক্লিক করলে বড় হবে) আর সঠিক উত্তর দেখুন।</li>
+        <li>মাঝখানে মডেলের সমাধান পড়ুন।</li>
+        <li>ডান পাশে ৪টি dimension-এ <b>2 / 1 / 0</b> দিন (2 = কোনো ভুল নেই, 1 = আংশিক ভুল, 0 = গুরুতর ভুল)।</li>
+        <li><b>1 বা 0 দিলে</b> ভুলটা কোথায় সেটা লেখার মধ্যে select করে ঐ dimension-এর বাটন চাপুন (highlight)।
+            কোনো highlight-এ ক্লিক করলে dimension বদলানো বা মুছে ফেলা যাবে। ডান পাশের তালিকার ✕ দিয়েও মোছা যায়।</li>
+        <li>কোনো কিছু নিয়ে সন্দেহ থাকলে <b>🤔 নিশ্চিত নই</b>, আর সমস্যা থাকলে <b>🚩 review দরকার</b> টিক দিন।</li>
+      </ol>
+      <table class="rub"><tr><th>Dimension</th><th>2</th><th>1</th><th>0</th></tr>
+        ${DIMS.map((d) => `<tr><td><b style="color:${d.color}">${esc(d.label)}</b><br><span class="bn">${esc(d.label_bn)}</span><br><small class="bn">${esc(d.question_bn)}</small></td>
+          <td>${esc(d.levels[2])}</td><td>${esc(d.levels[1])}</td><td>${esc(d.levels[0])}</td></tr>`).join("")}</table>
+      <p><b>শর্টকাট:</b> <kbd>V</kbd> <kbd>K</kbd> <kbd>R</kbd> <kbd>L</kbd> দিয়ে dimension বাছাই করে <kbd>2</kbd>/<kbd>1</kbd>/<kbd>0</kbd> চাপুন।
+        লেখা select করা অবস্থায় <kbd>V</kbd>/<kbd>K</kbd>/<kbd>R</kbd>/<kbd>L</kbd> চাপলে সেই dimension-এ highlight হবে।
+        <kbd>Enter</kbd> = পরেরটা, <kbd>[</kbd> = আগেরটা। একই নম্বরে আবার ক্লিক করলে নম্বর মুছে যায়।</p>
+      <p>সব কিছু নিজে থেকেই সার্ভারে সেভ হয় (উপরে সবুজ "✓ সব সেভ হয়েছে")। ইন্টারনেট না থাকলে কাজ ব্রাউজারে জমা থাকে এবং পরে নিজে থেকেই সেভ হয়।
+        নতুন মডেলের response যোগ হলে উপরে একটা নোটিশ আসবে।</p>`);
+  }
+
+  /* =================== downloads =================== */
+  function evidence(R, k) { return R.highlights.filter((h) => h.dim === k).map((h) => h.text).join("  |  "); }
   function downloadCSV() {
-    const cols = ["id", "uid", "topic", "model", "response_key", "visual", "knowledge", "reasoning", "language",
-      "comment", "visual_evidence", "knowledge_evidence", "reasoning_evidence", "language_evidence", "annotated_solution", "highlights", "updated_at"];
-    const q = (v) => { if (v == null) return ""; if (typeof v === "object") v = JSON.stringify(v); v = String(v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
-    const rows = Object.values(ann).filter(nonEmpty);
+    commitTime();
+    const cols = ["annotator", "lang", "problem_no", "uid", "response", "response_id", ...DIMS.map((d) => d.key), "flag", "unsure", "comment",
+      ...DIMS.map((d) => d.key + "_evidence"), "highlights", "seconds", "updated_at"];
+    const q = (v) => { if (v == null) return ""; if (typeof v === "object") v = JSON.stringify(v); v = String(v); return /[",\n\r]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
     const lines = [cols.join(",")];
-    rows.forEach((r) => {
-      const raw = outputFor(r.response_key); const hls = r.highlights || [];
-      const row = {
-        ...r,
-        visual_evidence: evidence(raw, hls, "visual"),
-        knowledge_evidence: evidence(raw, hls, "knowledge"),
-        reasoning_evidence: evidence(raw, hls, "reasoning"),
-        language_evidence: evidence(raw, hls, "language"),
-        annotated_solution: annotatedText(raw, hls),
-      };
+    responses.forEach((r) => {
+      const R = recs[r.response_id]; if (!isStarted(R)) return;
+      const row = { annotator: me.id, lang: r.lang, problem_no: problems.findIndex((p) => p.uid === r.uid) + 1, uid: r.uid,
+        response: r.label, response_id: r.response_id, flag: R.flag, unsure: R.unsure, comment: R.comment,
+        highlights: R.highlights.map(({ dim, start, end, text }) => ({ dim, start, end, text })),
+        seconds: Math.round(R.seconds || 0), updated_at: R.updated_at };
+      DIMS.forEach((d) => { row[d.key] = R[d.key]; row[d.key + "_evidence"] = evidence(R, d.key); });
       lines.push(cols.map((c) => q(row[c])).join(","));
     });
-    const blob = new Blob(["﻿" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
-    const a = document.createElement("a"); a.href = URL.createObjectURL(blob);
-    a.download = id + ".csv"; a.click(); URL.revokeObjectURL(a.href);
-  }
-
-  // colored HTML report — the solution shown exactly as highlighted
-  function solutionHTML(raw, hls) {
-    const n = raw.length; const cover = new Array(n).fill(-1);
-    (hls || []).forEach((h, idx) => { for (let i = h.start; i < h.end && i < n; i++) cover[i] = idx; });
-    let html = "", i = 0;
-    while (i < n) { const c = cover[i]; let j = i + 1; while (j < n && cover[j] === c) j++;
-      const seg = esc(raw.slice(i, j));
-      if (c >= 0) { const d = dimByKey(hls[c].dim); html += `<mark style="background:${d.colorSoft};box-shadow:inset 0 -2.5px 0 ${d.color};color:#0f172a">${seg}</mark>`; }
-      else html += seg; i = j; }
-    return html;
+    save(new Blob(["﻿" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" }), `annotations_${me.id}.csv`);
   }
   function downloadReport() {
-    const byKey = {}; items.forEach((it) => (byKey[it.response_key] = it));
-    const rows = Object.values(ann).filter(nonEmpty);
-    const legend = DIMS.map((d) => `<span style="background:${d.colorSoft};box-shadow:inset 0 -2.5px 0 ${d.color};color:#0f172a;padding:1px 7px;border-radius:4px;margin-right:8px;font-weight:600">${d.label}</span>`).join("");
+    const legend = DIMS.map((d) => `<span style="background:${d.soft};box-shadow:inset 0 -2.5px 0 ${d.color};padding:1px 7px;border-radius:4px;margin-right:8px">${esc(d.label)}</span>`).join("");
     let body = "";
-    rows.forEach((r) => {
-      const it = byKey[r.response_key] || {};
-      const scores = DIMS.map((d) => `<span style="display:inline-block;margin-right:10px"><b style="color:${d.color}">${d.label}:</b> ${r[d.key] == null ? "–" : r[d.key]}</span>`).join("");
-      body += `<div class="resp">
-        <div class="rh"><span class="tp">${esc(it.topic || r.topic || "")}</span> · <span class="md">${esc(it.model || r.model || "")}</span></div>
-        <div class="pb">${esc(it.problem || "")}</div>
-        <div class="sc">${scores} &nbsp; <b>Σ ${DIMS.reduce((s, d) => s + (r[d.key] == null ? 0 : r[d.key]), 0)}</b></div>
-        ${r.comment ? `<div class="cm"><b>Comment:</b> ${esc(r.comment)}</div>` : ""}
-        <div class="sol">${solutionHTML(it.output || "", r.highlights || [])}</div>
-      </div>`;
+    LANGS.forEach((L) => {
+      const rs = listFor(L.key).filter((r) => isStarted(recs[r.response_id]));
+      if (!rs.length) return;
+      body += `<h2>${esc(L.label)}</h2>`;
+      rs.forEach((r) => {
+        const R = recs[r.response_id]; const p = probByUid[r.uid];
+        const raw = r.output || ""; const n = raw.length; const cover = new Array(n).fill(null);
+        R.highlights.forEach((h) => { if (!h.lost) for (let i = h.start; i < h.end && i < n; i++) cover[i] = h.dim; });
+        let sol = "", i = 0;
+        while (i < n) { const c = cover[i]; let j = i + 1; while (j < n && cover[j] === c) j++;
+          const seg = esc(raw.slice(i, j)); sol += c ? `<mark style="background:${DIM[c].soft};box-shadow:inset 0 -2.5px 0 ${DIM[c].color};color:inherit">${seg}</mark>` : seg; i = j; }
+        body += `<div class="resp"><div class="rh">P${problems.indexOf(p) + 1} · ${esc(p.topic || "")} · Response ${esc(r.label)}</div>
+          <div class="pb">${esc(p.problem)}</div>
+          <div class="sc">${DIMS.map((d) => `<b style="color:${d.color}">${esc(d.label)}:</b> ${R[d.key] == null ? "–" : R[d.key]}`).join(" &nbsp; ")}
+          ${R.flag ? " &nbsp; 🚩" : ""}${R.unsure ? " &nbsp; 🤔" : ""}</div>
+          ${R.comment ? `<div class="cm">${esc(R.comment)}</div>` : ""}<div class="sol">${sol}</div></div>`;
+      });
     });
-    const doc = `<!doctype html><html><head><meta charset="utf-8"><title>${esc(id)} — annotation report</title>
-      <style>body{font-family:Inter,system-ui,Segoe UI,sans-serif;max-width:900px;margin:24px auto;padding:0 16px;color:#0f172a;background:#fff}
-      h1{font-size:20px} .legend{margin:10px 0 20px} .resp{border:1px solid #e2e8f0;border-radius:12px;padding:16px 18px;margin-bottom:16px}
-      .rh{font-size:12px;color:#64748b;text-transform:uppercase;letter-spacing:.04em;margin-bottom:6px} .rh .md{font-family:monospace}
-      .pb{font-size:17px;margin-bottom:8px} .sc{font-size:14px;margin:8px 0} .cm{font-size:13px;background:#f8fafc;border:1px dashed #e2e8f0;border-radius:8px;padding:8px 10px;margin:8px 0}
-      .sol{white-space:pre-wrap;line-height:1.9;font-size:14.5px;margin-top:8px}</style></head>
-      <body><h1>Annotation report — ${esc(id)}</h1><div class="legend">${legend}</div>${body}</body></html>`;
-    const blob = new Blob([doc], { type: "text/html;charset=utf-8" });
-    const a = document.createElement("a"); a.href = URL.createObjectURL(blob);
-    a.download = id + "_report.html"; a.click(); URL.revokeObjectURL(a.href);
+    const doc = `<!doctype html><html><head><meta charset="utf-8"><title>${esc(me.id)} — report</title><style>
+      body{font-family:Inter,"Noto Sans Bengali",system-ui,sans-serif;max-width:920px;margin:24px auto;padding:0 16px;color:#0f172a}
+      .resp{border:1px solid #e2e8f0;border-radius:12px;padding:14px 16px;margin-bottom:14px}.rh{font-size:12px;color:#64748b}
+      .pb{font-size:16px;margin:6px 0}.sc{font-size:14px;margin:6px 0}.cm{background:#f8fafc;border:1px dashed #e2e8f0;border-radius:8px;padding:6px 9px;font-size:13px}
+      .sol{white-space:pre-wrap;line-height:1.9;font-size:14px;margin-top:8px}</style></head>
+      <body><h1>Annotation report — ${esc(me.name || me.id)}</h1><div>${legend}</div>${body}</body></html>`;
+    save(new Blob([doc], { type: "text/html;charset=utf-8" }), `report_${me.id}.html`);
   }
+  function save(blob, name) { const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000); }
 
-  init();
+  window.__bg2 = { get recs() { return recs; }, get queue() { return queue; }, get cur() { return cur; }, flushQueue, goTo };
+  boot();
 })();

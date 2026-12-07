@@ -1,41 +1,20 @@
 <!doctype html>
-<html lang="en">
+<html lang="bn">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <title>Bangla Geometry VLM — Annotation</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>BanglaGeo · Reasoning Annotation</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Noto+Sans+Bengali:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+Bengali:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-  <div class="topbar">
-    <button class="btn ghost menu-btn" id="menuBtn">☰</button>
-    <div>
-      <h1>Bangla Geometry · VLM Evaluation</h1>
-      <div class="sub">Annotator scoring console</div>
-    </div>
-    <div class="spacer"></div>
-    <div id="whoBox"></div>
-    <span class="save-pill" id="savePill">Ready</span>
-    <a class="btn ghost" href="admin.html" title="Results &amp; export">Results</a>
-  </div>
-  <div class="demo-banner hidden" id="demoBanner">
-    Demo mode — answers are saved only in this browser. Add your Supabase keys in <b>config.js</b> to share across annotators.
-  </div>
-  <div id="app"></div>
-
-  <!-- Supabase client (used only when config.js has your project URL + key) -->
-  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
+  <div id="app"><div class="center-msg">লোড হচ্ছে…</div></div>
+  <div id="hlbar" class="hlbar hidden"></div>
+  <div id="pop" class="pop hidden"></div>
+  <div id="modal" class="modal hidden"></div>
   <script src="config.js"></script>
   <script src="app.js"></script>
-  <script>
-    document.addEventListener("click", function (e) {
-      if (e.target && e.target.id === "menuBtn") {
-        var sb = document.getElementById("sidebar"); if (sb) sb.classList.toggle("open");
-      }
-    });
-  </script>
 </body>
 </html>

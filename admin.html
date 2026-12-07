@@ -1,27 +1,29 @@
 <!doctype html>
-<html lang="en">
+<html lang="bn">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Results — Bangla Geometry VLM</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Noto+Sans+Bengali:wght@400;600&display=swap" rel="stylesheet">
+  <title>BanglaGeo · Annotation admin</title>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+Bengali:wght@400;600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="styles.css">
+  <style>
+    .wrap{max-width:1100px;margin:20px auto;padding:0 16px}
+    table.g{width:100%;border-collapse:collapse;background:#fff;font-size:13.5px}
+    table.g th,table.g td{border:1px solid var(--border);padding:7px 9px;text-align:left}
+    table.g th{background:var(--panel2)}
+    .kpis{display:flex;gap:12px;flex-wrap:wrap;margin:12px 0}
+    .kpi{background:#fff;border:1px solid var(--border);border-radius:12px;padding:12px 16px;min-width:150px}
+    .kpi .n{font-size:22px;font-weight:700}.kpi .l{font-size:12px;color:var(--ink2)}
+    .bar{height:8px;background:var(--panel2);border-radius:6px;overflow:hidden;min-width:90px}
+    .bar span{display:block;height:100%;background:var(--ok)}
+  </style>
 </head>
 <body>
-  <div class="topbar">
-    <div><h1>Results &amp; Agreement</h1><div class="sub">Bangla Geometry · VLM Evaluation</div></div>
-    <div class="spacer"></div>
+  <div class="top"><div class="brand">Annotation admin<small>progress · agreement · export</small></div><div class="spacer"></div>
     <button class="btn" id="refresh">↻ Refresh</button>
-    <button class="btn" id="clearlocal" style="display:none">🗑 Clear local data</button>
-    <button class="btn primary" id="export">⬇ Export CSV</button>
-    <a class="btn ghost" href="index.html">← Back</a>
-  </div>
-  <div class="demo-banner hidden" id="demoBanner">Demo mode — showing annotations saved in <b>this</b> browser only.</div>
-  <div class="admin-wrap" id="wrap"><p style="color:var(--ink2)">Loading…</p></div>
-
-  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
+    <button class="btn" id="json">⬇ JSON</button>
+    <button class="btn primary" id="csv">⬇ সব annotation (CSV)</button></div>
+  <div class="wrap" id="wrap"></div>
   <script src="config.js"></script>
   <script src="admin.js"></script>
 </body>
