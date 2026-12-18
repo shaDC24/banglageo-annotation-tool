@@ -5,8 +5,8 @@ window.CONFIG = {
   /* From the NEW Supabase project: Project Settings -> API.
      Use the anon / publishable key here. NEVER the service_role key.
      Leave both empty to run the offline demo (demo/demo_data.json). */
-  SUPABASE_URL: "",
-  SUPABASE_ANON_KEY: "",
+  SUPABASE_URL: "https://nnbtijxqpmmxkpugbssu.supabase.co",
+  SUPABASE_ANON_KEY: "sb_publishable_9NI7ftoyeoT7yKJV-Il0vA_om-_cNty",
 
   /* Where the diagram images are. Empty = the Supabase "diagrams" bucket. */
   DIAGRAM_BASE: "",

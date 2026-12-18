@@ -15,7 +15,7 @@ From the site root, check the exact preview bundle offline with Python 3.8 or la
 python tools/push_responses.py --site-bundle
 ```
 
-For a Supabase deployment, apply the updated `supabase/schema.sql` in the target project, set the public connection values in `config.js`, and prepare `SUPABASE_URL` and `SUPABASE_SERVICE_KEY` in the uploader's environment. Only run the following command when ready to publish. It upserts the checked preview questions, responses and images, without deleting any other rows. Use it instead of the raw CSV examples to reproduce these exact model labels.
+For a Supabase deployment, apply the updated `supabase/schema.sql` in the target project, set the public connection values in `config.js`, and run the command in a terminal. When the environment variables are absent, the script reads the hosted project URL from `config.js` and prompts for a hidden `sb_secret_...` key once per command. Check the project address before pasting. For automation, set both `SUPABASE_URL` and `SUPABASE_SERVICE_KEY`. Only run the following command when ready to publish. It upserts the checked preview questions, responses and images, without deleting any other rows. Use it instead of the raw CSV examples to reproduce these exact model labels.
 
 ```sh
 python tools/push_responses.py --site-bundle --upload
@@ -84,7 +84,7 @@ run models (lab GPU)  ->  raw CSVs (human_evaluation/, model_raw_output/)
 
 **What you need:**
 - **Python 3.8+** only. Nothing to `pip install`: the `tools/` scripts use the standard library.
-- The Supabase **service_role key** for uploads. It is secret. Don't paste it in chats, and never commit it to git.
+- The Supabase **secret key** (or legacy service_role JWT) for uploads. It is secret. Don't paste it in chats, and never commit it to git.
 
 **Our folders (adjust to your own paths):**
 - This tool: `D:\Level-4Term-1\Thesis_works_geometry\Thesis-wrokshop\annotation_site`
@@ -94,8 +94,8 @@ run models (lab GPU)  ->  raw CSVs (human_evaluation/, model_raw_output/)
 
 ```powershell
 cd D:\Level-4Term-1\Thesis_works_geometry\Code\latest      # go to the experiment folder
-$env:SUPABASE_URL = "https://xxxx.supabase.co"
-$env:SUPABASE_SERVICE_KEY = "<service_role key>"
+# In a terminal, the uploader reads the hosted project URL from config.js.
+# The terminal prompts privately for your secret key when needed.
 $T = "D:\Level-4Term-1\Thesis_works_geometry\Thesis-wrokshop\annotation_site\tools"
 $S = "D:\Level-4Term-1\Thesis_works_geometry\Thesis-wrokshop\annotation_site\problems_selected.txt"
 python $T\push_responses.py --lang bn --problems $S --data-dir data --files "human_evaluation/*_visual_problem_raw.csv" --prompt diagram_bangla_reasoning
@@ -106,8 +106,8 @@ python $T\push_responses.py --lang en --problems $S --data-dir data --files "mod
 
 ```bash
 cd ~/Documents/ship/ship
-export SUPABASE_URL="https://xxxx.supabase.co"
-export SUPABASE_SERVICE_KEY="<service_role key>"
+# In a terminal, the uploader reads the hosted project URL from config.js.
+# The terminal prompts privately for your secret key when needed.
 T=~/annotation_site/tools; S=~/annotation_site/problems_selected.txt     # wherever you cloned this repo
 python3 $T/push_responses.py --lang bn --problems $S --data-dir data --files "human_evaluation/*_visual_problem_raw.csv" --prompt diagram_bangla_reasoning
 ```
@@ -146,8 +146,8 @@ Upload everything except `tools/` and `demo/` to **GitHub Pages** or **Netlify**
 ### 3) Upload the data (from the experiment folder that contains `human_evaluation/`, `model_raw_output/` and `data/`)
 
 ```bash
-export SUPABASE_URL="https://xxxx.supabase.co"
-export SUPABASE_SERVICE_KEY="<service_role key>"
+# In a terminal, the uploader reads the hosted project URL from config.js.
+# The terminal prompts privately for your secret key when needed.
 T=<path to this folder>/tools
 S=<path to this folder>/problems_selected.txt
 
@@ -213,7 +213,7 @@ Edit `DIMENSIONS` in `config.js`. Changing the 4 `key`s needs the database colum
 | "Cannot reach the server" | The URL in `config.js` is wrong, or `schema.sql` was never run. |
 | Red "⚠ N unsaved — retrying" at the top | No internet, or a server problem. The work is kept in the browser and retried automatically. Don't close the tab. |
 | A diagram doesn't show | `--data-dir` was wrong during the upload (the output said "diagram not found"). Run the same command again with the right `--data-dir`. |
-| `push_responses.py`: "Set SUPABASE_URL and SUPABASE_SERVICE_KEY first" | The env vars aren't set. Every new terminal needs them again. |
+| Missing project URL or secret | Use an interactive terminal with the hosted URL in `config.js` or supply both environment variables. |
 | `push_responses.py`: "401 / permission denied" | You used the anon key instead of the service_role key. |
 | `[bn] problems: 0/20` | `--files` or `--prompt` is wrong, or you ran it from the wrong folder. |
 | A new model was uploaded but annotators don't see it | The notice appears within ~1.5 minutes. If it doesn't, ask them to reload the page (no work is lost). |

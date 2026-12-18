@@ -36,7 +36,7 @@
       const r = await fetch(CFG.SUPABASE_URL.replace(/\/$/, "") + "/rest/v1/rpc/" + name, {
         method: "POST",
         headers: { "Content-Type": "application/json", apikey: CFG.SUPABASE_ANON_KEY,
-                   Authorization: "Bearer " + CFG.SUPABASE_ANON_KEY },
+                   ...(CFG.SUPABASE_ANON_KEY.startsWith("sb_publishable_") ? {} : { Authorization: "Bearer " + CFG.SUPABASE_ANON_KEY }) },
         body: JSON.stringify(args),
       });
       const txt = await r.text();

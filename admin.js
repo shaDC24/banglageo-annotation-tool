@@ -10,7 +10,7 @@
 
   async function rpc(name, args) {
     const r = await fetch(CFG.SUPABASE_URL.replace(/\/$/, "") + "/rest/v1/rpc/" + name, {
-      method: "POST", headers: { "Content-Type": "application/json", apikey: CFG.SUPABASE_ANON_KEY, Authorization: "Bearer " + CFG.SUPABASE_ANON_KEY },
+      method: "POST", headers: { "Content-Type": "application/json", apikey: CFG.SUPABASE_ANON_KEY, ...(CFG.SUPABASE_ANON_KEY.startsWith("sb_publishable_") ? {} : { Authorization: "Bearer " + CFG.SUPABASE_ANON_KEY }) },
       body: JSON.stringify(args) });
     const b = await r.json().catch(() => null);
     if (!r.ok) throw new Error((b && b.message) || "HTTP " + r.status);
