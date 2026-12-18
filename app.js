@@ -44,6 +44,7 @@
       if (!r.ok) { const err = new Error((body && (body.message || body.hint)) || ("HTTP " + r.status)); err.status = r.status; throw err; }
       return body;
     },
+    register(name) { return this.rpc("register_annotator", { p_name: name }); },
     workload(t) { return this.rpc("get_workload", { p_token: t }); },
     stamp(t) { return this.rpc("workload_stamp", { p_token: t }); },
     resume(t, view) { return this.rpc("save_resume_view", { p_token: t, p_view: view }); },
@@ -54,6 +55,7 @@
   // offline preview: data from demo/demo_data.json, saves in this browser
   const MockAPI = {
     data: null,
+    async register(name) { return name.replace(/\s+/g, " "); },
     async load() { if (!this.data) this.data = await fetch("demo/demo_data.json", { cache: "no-store" }).then((r) => r.json()); return this.data; },
     async workload(t) {
       this.data = null; const d = await this.load();
@@ -128,17 +130,22 @@
   function renderLogin(msg) {
     $("#app").innerHTML = `<form class="login">
       <h2 style="margin-top:0">BanglaGeo · Reasoning Annotation</h2>
-      <label for="code"><b>Annotator ID</b></label>
-      <input id="code" placeholder="Enter your ID" autocapitalize="off" spellcheck="false" autocomplete="off" required>
-      <p class="hint">${DEMO ? "Demo mode. Use the same ID in this browser to resume." : "Enter your assigned ID exactly as given. On a shared device, save and log out when finished."}</p>
+      <label for="code"><b>Your name</b></label>
+      <input id="code" placeholder="Enter your name" maxlength="64" autocapitalize="words" spellcheck="false" autocomplete="name" required>
+      <p class="hint">${DEMO ? "Demo mode. Use the same name in this browser to resume." : "Your name is your annotator ID. Use the same name every time to continue your work. On a shared device, save and log out when finished."}</p>
       ${msg ? `<div class="err" role="alert">${esc(msg)}</div>` : ""}
       <button type="submit" class="btn primary block" id="go">Log in</button></form>`;
-    $(".login").onsubmit = (event) => {
+    $(".login").onsubmit = async (event) => {
       event.preventDefault();
-      const id = $("#code").value.trim();
-      if (!id || $("#go").disabled) return;
+      const name = $("#code").value.trim();
+      if (!name || $("#go").disabled) return;
       $("#go").disabled = true;
-      annotatorId = id;
+      try { annotatorId = await API.register(name); }
+      catch (e) {
+        if (/invalid_annotator_id/.test(e.message)) return renderLogin("This name has been deactivated. Contact the admin.");
+        if (/invalid_name/.test(e.message)) return renderLogin("Enter a name of up to 64 characters.");
+        return renderLogin("Cannot reach the server (" + e.message + "). Try again.");
+      }
       loadAll(true);
     };
     $("#code").focus();
@@ -150,7 +157,7 @@
     catch (e) {
       if (/invalid_token|invalid_annotator_id/.test(e.message)) {
         LS.del(sessionKey); annotatorId = null;
-        return renderLogin("This ID is incorrect or inactive. Check the spelling and capitalization.");
+        return renderLogin("This name is not registered or has been deactivated. Log in again.");
       }
       $("#app").innerHTML = `<div class="center-msg">Cannot reach the server (${esc(e.message)}). <button class="btn" onclick="location.reload()">Try again</button></div>`;
       return;

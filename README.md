@@ -25,6 +25,8 @@ Use a fresh project or verify that existing question and response IDs match befo
 
 ## Annotator ID login
 
+**Self-registration (current).** The login screen asks for a name and uses it as the annotator ID. A new name is added to the `annotators` table automatically. A name that differs from an existing ID only in capitalization reuses that ID. On an existing project, run `supabase/self_register.sql` once in the SQL Editor. New projects get it from `supabase/schema.sql`. Set `active` to false to block a name.
+
 Existing v2 deployments should first sync any outstanding work and download a JSON backup. Run `supabase/annotator_id_login.sql` once in the Supabase SQL Editor and deploy the updated website. New projects use `supabase/schema.sql` directly. Existing saved work is keyed by annotator ID. Old links no longer sign anyone in.
 
 Register IDs with `python tools/make_annotators.py A1 A2` or reuse the active IDs already registered. Everyone opens the same site URL and enters their own case-sensitive ID. Choose **Menu → Save & log out** on shared devices. Use `python tools/make_annotators.py --list` to check IDs. Set `active` to false to prevent future access.
