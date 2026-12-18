@@ -275,7 +275,7 @@
         <div class="version">
           <div><strong>${esc(new Date(v.updated_at).toLocaleString())}</strong>
           <p>${DIMS.map(d => esc(d.label) + " " + (v[d.key] ?? "–")).join(" · ")}</p>
-          <p>${v.highlights.length} highlights ${v.flag ? " · Needs review" : ""}${v.unsure ? " · Not sure" : ""}</p>
+          <p>${v.highlights.length} highlights</p>
           ${v.comment ? `<p class="bn">${esc(v.comment)}</p>` : ""}
           ${v.highlights.length ? `<details><summary>Highlight text</summary>${v.highlights.map(h => `<p class="bn">${esc(h.dim)} · ${esc(h.text)}</p>`).join("")}</details>` : ""}
           </div><button class="btn small" data-version="${i}">Restore</button>
@@ -609,7 +609,7 @@
           const rr = recs[s.response_id];
           const cls = isDone(rr) ? "done" : isStarted(rr) ? "partial" : "";
           return `<button class="chip ${cls} ${s.response_id === r.response_id ? "cur" : ""}" data-r="${esc(s.response_id)}" title="${esc(respName(s))}">${s.label}
-            ${rr && rr.flag ? '<span class="fl">🚩</span>' : ""}${!seen[s.response_id] ? '<span class="nw">new</span>' : ""}</button>`;
+            ${!seen[s.response_id] ? '<span class="nw">new</span>' : ""}</button>`;
         }).join("")}</div>
         <div class="pnav">
           <button class="btn" id="pPrev" ${pIdx <= 0 ? "disabled" : ""}>← Previous problem</button>
@@ -862,10 +862,6 @@
             <button data-del="${x.idx}" title="Delete">✕</button></div>`).join("")}</div>
         </div>`;
       }).join("")}
-      <div class="checks">
-        <label><input type="checkbox" id="flag" ${R.flag ? "checked" : ""}> 🚩 Needs review</label>
-        <label><input type="checkbox" id="unsure" ${R.unsure ? "checked" : ""}> 🤔 Not sure</label>
-      </div>
       <textarea id="comment" maxlength="5000" class="bn" placeholder="Comment (optional)…">${esc(R.comment)}</textarea>
       <div class="navbtns"><button class="btn" id="prev" ${i <= 0 ? "disabled" : ""}>← Previous</button>
         <button class="btn primary" id="next">${i >= list.length - 1 ? "Finish ✓" : "Save & next →"}</button></div>
@@ -880,8 +876,6 @@
       checkpoint(R); R.highlights.splice(+b.dataset.del, 1); markDirty(r.response_id); renderSolution(); renderRight();
     }));
     $("#right").querySelectorAll("[data-flash]").forEach((b) => (b.onclick = () => flashHighlight(+b.dataset.flash)));
-    $("#flag").onchange = (e) => { checkpoint(R); R.flag = e.target.checked; markDirty(r.response_id); renderLeft(); };
-    $("#unsure").onchange = (e) => { checkpoint(R); R.unsure = e.target.checked; markDirty(r.response_id); };
     $("#comment").oninput = (e) => { checkpoint(R, true); R.comment = e.target.value; markDirty(r.response_id); };
     $("#comment").onblur = () => { editStack(r.response_id).typedAt = 0; };
     $("#prev").onclick = () => step(-1);
@@ -971,7 +965,7 @@
   function closeModal() { $("#modal").classList.add("hidden"); }
   function showGuide() {
     openModal(`<h2>Guide</h2>
-      <p><b>Undo / Redo</b> work on the current response. Use Ctrl or ⌘ with Z to undo and Shift + Z to redo. In the comment box, these keys edit text. Use <b>Version history</b> to restore an earlier save, including its highlights and review flags.</p>
+      <p><b>Undo / Redo</b> work on the current response. Use Ctrl or ⌘ with Z to undo and Shift + Z to redo. In the comment box, these keys edit text. Use <b>Version history</b> to restore an earlier save, including its comments and highlights.</p>
       <p>Check the save status before leaving. In demo mode, progress stays in this browser. Use Menu → Download progress file for a backup.</p>
       <p>For each problem you will see solutions from several AI models${CFG.SHOW_MODEL_NAMES ? " (the model name is shown above each response)" : ". Model names are hidden (Response A, B, C…)"}, and the order is different for every annotator.
       The <b>two tabs</b> at the top hold Bangla and English reasoning separately; please do both.</p>
@@ -981,7 +975,6 @@
         <li>On the right, give each of the 4 dimensions a <b>2 / 1 / 0</b> (2 = no error, 1 = partial error, 0 = severe error).</li>
         <li><b>If you give 1 or 0</b>, select the wrong part of the text and press that dimension's button (highlight).
             Click a highlight to change its dimension or delete it. The ✕ in the list on the right also deletes it.</li>
-        <li>If you are unsure about something, tick <b>🤔 Not sure</b>; if there is a problem with the item, tick <b>🚩 Needs review</b>.</li>
       </ol>
       <table class="rub"><tr><th>Dimension</th><th>2</th><th>1</th><th>0</th></tr>
         ${DIMS.map((d) => `<tr><td><b style="color:${d.color}">${esc(d.label)}</b><br><small>${esc(d.question)}</small></td>
