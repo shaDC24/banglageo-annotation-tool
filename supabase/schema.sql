@@ -36,7 +36,7 @@ create table if not exists public.responses (
     response_id       text primary key,
     uid               text not null references public.problems(uid),
     lang              text not null check (lang in ('bn', 'en')),
-    model             text not null,          -- real name, never sent to annotators
+    model             text not null,          -- real name (shown to annotators only if SHOW_MODEL_NAMES)
     prompt_type       text,
     output            text not null,
     predicted_answer  text,
@@ -131,10 +131,11 @@ begin
         'problems', coalesce((select jsonb_agg(to_jsonb(p) - 'created_at' order by p.sort_order, p.uid)
                      from problems p
                      where exists (select 1 from responses r where r.uid = p.uid and r.active)), '[]'::jsonb),
-        -- the model name is NOT included; the order inside a problem is a
+        -- the model name is included so the site can show it when
+        -- CONFIG.SHOW_MODEL_NAMES is true; the order inside a problem is a
         -- stable per-annotator shuffle, and the label (A, B, C, ...) follows it
         'responses', coalesce((select jsonb_agg(jsonb_build_object(
-                        'response_id', x.response_id, 'uid', x.uid, 'lang', x.lang,
+                        'response_id', x.response_id, 'uid', x.uid, 'lang', x.lang, 'model', x.model,
                         'ord', x.ord, 'label', chr(64 + x.ord::int),
                         'output', x.output, 'predicted_answer', x.predicted_answer,
                         'text_hash', x.text_hash, 'batch', x.batch))

@@ -24,8 +24,10 @@ Bangla and English reasoning are in **separate tabs**.
 - **All data is in the database**, not in `data.json`. A new model's responses can be uploaded with a single command and nothing needs to be redeployed. Annotators see a "new responses added" notice and keep working.
 - **Highlights can be edited.** Clicking a highlight lets you change its dimension or delete it (🗑). The ✕ in the right-hand list also deletes it. Highlights may overlap.
 - **Bangla and English reasoning have separate tabs**, and each tab has its own progress counter.
-- **Model names are hidden** (Response A, B, C…), and each annotator sees the responses in a different random order.
-- **Saves are reliable.** Every change goes to the server, and errors are checked properly. If the internet drops, the work waits in the browser and is sent automatically later. The top bar shows "✓ সব সেভ হয়েছে" or how many saves are still pending. Every save is also stored in a history table.
+- **Model names are shown** above each response (set `SHOW_MODEL_NAMES: false` in `config.js` for blind evaluation: then only Response A, B, C… is shown). Each annotator sees the responses in a different random order.
+- **Save & continue later.** Work saves automatically; the **💾 Save progress** button (or Ctrl/⌘+S) saves on demand. Coming back with the same code/link (or the same name in the demo) resumes at the last response. ☰ Menu → *Download / Load progress file* moves work between browsers.
+- **The interface is fully in English.** (The problems and model responses themselves stay in their original language.)
+- **Saves are reliable.** Every change goes to the server, and errors are checked properly. If the internet drops, the work waits in the browser and is sent automatically later. The top bar shows "✓ All saved" or how many saves are still pending. Every save is also stored in a history table.
 - **Security.** Each annotator gets a private link (token). Nobody can see or change anyone else's data, and nobody can delete anything.
 - **Repeated text is folded.** When a model repeats the same lines again and again (like Kimi's loop), it shows as "↻ repeated 47 more times".
 - **Keyboard shortcuts**, a 🚩 review / 🤔 unsure option, time spent per response, a zoomable diagram, and a guide page.
@@ -150,7 +152,7 @@ python3 $T/push_responses.py --lang bn --batch 2 --problems $S --data-dir data \
     --files "human_evaluation/*_visual_problem_raw.csv" --prompt diagram_bangla_reasoning \
     --models deepseek_vl2 kimi_vl_a3b_instruct
 ```
-(Do the same for `--lang en`.) Within about 1.5 minutes, annotators see "নতুন response যোগ হয়েছে". New responses carry a **new** badge, and earlier work is untouched.
+(Do the same for `--lang en`.) Within about 1.5 minutes, annotators see "New model responses were added". New responses carry a **new** badge, and earlier work is untouched.
 Running the same command again is safe: unchanged responses are skipped, and changed ones are updated.
 
 ## Progress, agreement, backup
@@ -180,10 +182,10 @@ Edit `DIMENSIONS` in `config.js`. Changing the 4 `key`s needs the database colum
 
 | You see | Cause / fix |
 |---|---|
-| Login says "এই code টি সঠিক নয়" | The token at the end of the link was copied wrong. Show the right links with `make_annotators.py --list`. |
-| The site says "ডেমো" and saves only in the browser | `SUPABASE_URL` / `SUPABASE_ANON_KEY` in `config.js` are empty, or GitHub Pages hasn't updated after the push yet (wait 1–2 minutes). |
-| "সার্ভারে পৌঁছানো যাচ্ছে না" | The URL in `config.js` is wrong, or `schema.sql` was never run. |
-| Red "⚠ Nটি সেভ বাকি" at the top | No internet, or a server problem. The work is kept in the browser and retried automatically. Don't close the tab. |
+| Login says "This code is not valid" | The token at the end of the link was copied wrong. Show the right links with `make_annotators.py --list`. |
+| The site says "demo" and saves only in the browser | `SUPABASE_URL` / `SUPABASE_ANON_KEY` in `config.js` are empty, or GitHub Pages hasn't updated after the push yet (wait 1–2 minutes). |
+| "Cannot reach the server" | The URL in `config.js` is wrong, or `schema.sql` was never run. |
+| Red "⚠ N unsaved — retrying" at the top | No internet, or a server problem. The work is kept in the browser and retried automatically. Don't close the tab. |
 | A diagram doesn't show | `--data-dir` was wrong during the upload (the output said "diagram not found"). Run the same command again with the right `--data-dir`. |
 | `push_responses.py`: "Set SUPABASE_URL and SUPABASE_SERVICE_KEY first" | The env vars aren't set. Every new terminal needs them again. |
 | `push_responses.py`: "401 / permission denied" | You used the anon key instead of the service_role key. |

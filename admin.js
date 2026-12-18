@@ -19,7 +19,7 @@
 
   function login(msg) {
     $("#wrap").innerHTML = `<div class="login"><h2 style="margin-top:0">Admin</h2>
-      ${!CFG.SUPABASE_URL ? `<p class="err">config.js-এ SUPABASE_URL নেই — admin page শুধু আসল database-এর সাথে কাজ করে।</p>` : ""}
+      ${!CFG.SUPABASE_URL ? `<p class="err">SUPABASE_URL is missing in config.js — the admin page only works with the real database.</p>` : ""}
       <input id="tok" placeholder="admin token" type="password">${msg ? `<div class="err">${esc(msg)}</div>` : ""}
       <button class="btn primary block" id="go">Open</button></div>`;
     $("#go").onclick = () => { admin = $("#tok").value.trim(); sessionStorage.setItem("bg2_admin", admin); render(); };
@@ -43,19 +43,19 @@
 
   async function render() {
     if (!admin) return login();
-    $("#wrap").innerHTML = "লোড হচ্ছে…";
+    $("#wrap").innerHTML = "Loading…";
     let prog;
     try { prog = await rpc("admin_progress", { p_admin: admin }); rows = await rpc("admin_export", { p_admin: admin }); }
-    catch (e) { sessionStorage.removeItem("bg2_admin"); admin = ""; return login(e.message === "not_admin" ? "ভুল admin token" : e.message); }
+    catch (e) { sessionStorage.removeItem("bg2_admin"); admin = ""; return login(e.message === "not_admin" ? "Wrong admin token" : e.message); }
 
     const tot = prog.totals || {};
     let html = `<div class="kpis">
-      <div class="kpi"><div class="n">${tot.bn || 0}</div><div class="l">বাংলা responses</div></div>
+      <div class="kpi"><div class="n">${tot.bn || 0}</div><div class="l">Bangla responses</div></div>
       <div class="kpi"><div class="n">${tot.en || 0}</div><div class="l">English responses</div></div>
       <div class="kpi"><div class="n">${rows.length}</div><div class="l">annotation rows</div></div>
       <div class="kpi"><div class="n">${rows.filter((r) => r.flag).length}</div><div class="l">🚩 flagged</div></div></div>`;
 
-    html += `<h3>Progress</h3><table class="g"><tr><th>Annotator</th><th>বাংলা</th><th></th><th>English</th><th></th><th>🚩</th><th>Last save</th></tr>`;
+    html += `<h3>Progress</h3><table class="g"><tr><th>Annotator</th><th>Bangla</th><th></th><th>English</th><th></th><th>🚩</th><th>Last save</th></tr>`;
     (prog.annotators || []).forEach((a) => {
       const pb = tot.bn ? Math.round(100 * a.bn / tot.bn) : 0, pe = tot.en ? Math.round(100 * a.en / tot.en) : 0;
       html += `<tr><td><b>${esc(a.id)}</b> ${esc(a.name || "")}</td><td>${a.bn}/${tot.bn || 0}</td><td><div class="bar"><span style="width:${pb}%"></span></div></td>
@@ -80,13 +80,13 @@
       }).join("");
       html += `<tr><td>${L}</td><td>${units.length}</td>${cells}<td>${pairs ? Math.round(100 * same / pairs) + "%" : "—"}</td></tr>`;
     });
-    html += `</table><p class="hint">α ≥ 0.8 ভালো, 0.667–0.8 গ্রহণযোগ্য, তার নিচে হলে annotator-দের সাথে আলোচনা করুন।</p>`;
+    html += `</table><p class="hint">α ≥ 0.8 is good, 0.667–0.8 is acceptable; below that, discuss with the annotators.</p>`;
 
     const dis = {}; rows.forEach((r) => (dis[r.response_id] = dis[r.response_id] || []).push(r));
     const top = Object.values(dis).filter((l) => l.length > 1).map((l) => ({ l, spread: DIMS.reduce((s, d) => {
       const v = l.map((r) => r[d.key]).filter((x) => x != null); return s + (v.length ? Math.max(...v) - Math.min(...v) : 0); }, 0) }))
       .filter((x) => x.spread > 0).sort((a, b) => b.spread - a.spread).slice(0, 15);
-    html += `<h3>সবচেয়ে বেশি দ্বিমত (আলোচনার জন্য)</h3><table class="g"><tr><th>Response</th><th>Model</th>${DIMS.map((d) => `<th>${d.short}</th>`).join("")}<th>Comments</th></tr>` +
+    html += `<h3>Most disagreement (to discuss)</h3><table class="g"><tr><th>Response</th><th>Model</th>${DIMS.map((d) => `<th>${d.short}</th>`).join("")}<th>Comments</th></tr>` +
       top.map(({ l }) => `<tr><td style="font-size:12px">${esc(l[0].response_id)}</td><td>${esc(l[0].model)}</td>${DIMS.map((d) => `<td>${l.map((r) => r[d.key] == null ? "–" : r[d.key]).join(" / ")}</td>`).join("")}
         <td style="font-size:12px">${l.map((r) => r.comment ? esc(r.annotator_id + ": " + r.comment) : "").filter(Boolean).join("<br>")}</td></tr>`).join("") + `</table>`;
     $("#wrap").innerHTML = html;
@@ -107,7 +107,7 @@
   function dl(blob, name) { const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name; a.click(); }
 
   $("#refresh").onclick = render;
-  $("#csv").onclick = () => rows.length ? csv() : alert("কোনো annotation নেই");
+  $("#csv").onclick = () => rows.length ? csv() : alert("No annotations yet");
   $("#json").onclick = () => dl(new Blob([JSON.stringify(rows, null, 1)], { type: "application/json" }), "all_annotations.json");
   window.__kAlpha = kAlpha;
   render();

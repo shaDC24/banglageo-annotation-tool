@@ -55,7 +55,7 @@
         g.sort((a, b) => hash32(t + "|" + a.response_id) - hash32(t + "|" + b.response_id));
         g.forEach((r, i) => responses.push({ response_id: r.response_id, uid: r.uid, lang: r.lang, ord: i + 1,
           label: String.fromCharCode(65 + i), output: r.output, predicted_answer: r.predicted_answer,
-          text_hash: r.text_hash, batch: r.batch }));
+          text_hash: r.text_hash, batch: r.batch, model: r.model }));
       });
       const ann = LS.get("bg2demo_ann_" + t, {});
       return { annotator: { id: t, name: t }, problems: d.problems, responses, annotations: Object.values(ann),
@@ -100,11 +100,11 @@
   function renderLogin(msg) {
     $("#app").innerHTML = `<div class="login">
       <h2 style="margin-top:0">BanglaGeo · Reasoning Annotation</h2>
-      <p style="color:var(--ink2);margin:0">আপনাকে দেওয়া <b>access code</b> লিখুন (অথবা ইমেইলে পাঠানো লিংকে ক্লিক করুন)।</p>
-      ${DEMO ? `<p class="hint">ডেমো মোড: যেকোনো নাম লিখুন, সব কাজ শুধু এই ব্রাউজারে সেভ হবে।</p>` : ""}
-      <input id="code" placeholder="access code" autocomplete="off">
+      <p style="color:var(--ink2);margin:0">Enter the <b>access code</b> you were given (or click the link you received by email).</p>
+      ${DEMO ? `<p class="hint">Demo mode: enter any name. Your work is saved in this browser under that name — enter the <b>same name</b> later to continue where you left off.</p>` : `<p class="hint">Your work is saved automatically. Use the same code or link later to continue where you left off.</p>`}
+      <input id="code" placeholder="${DEMO ? "your name" : "access code"}" autocomplete="off">
       ${msg ? `<div class="err">${esc(msg)}</div>` : ""}
-      <button class="btn primary block" id="go">শুরু করুন →</button></div>`;
+      <button class="btn primary block" id="go">Start →</button></div>`;
     const go = () => { const v = $("#code").value.trim(); if (!v) return; LS.set("bg2_token", v); token = v; loadAll(true); };
     $("#go").onclick = go; $("#code").onkeydown = (e) => { if (e.key === "Enter") go(); }; $("#code").focus();
   }
@@ -113,8 +113,8 @@
     let w;
     try { w = await API.workload(token); }
     catch (e) {
-      if (/invalid_token/.test(e.message)) { LS.del("bg2_token"); return renderLogin("এই code টি সঠিক নয়।"); }
-      $("#app").innerHTML = `<div class="center-msg">সার্ভারে পৌঁছানো যাচ্ছে না (${esc(e.message)}). <button class="btn" onclick="location.reload()">আবার চেষ্টা</button></div>`;
+      if (/invalid_token/.test(e.message)) { LS.del("bg2_token"); return renderLogin("This code is not valid."); }
+      $("#app").innerHTML = `<div class="center-msg">Cannot reach the server (${esc(e.message)}). <button class="btn" onclick="location.reload()">Try again</button></div>`;
       return;
     }
     me = w.annotator; stamp = w.stamp;
@@ -148,6 +148,11 @@
     if (first) {
       startTimers();
       if (!LS.get("bg2_guide_seen_" + token, false)) { showGuide(); LS.set("bg2_guide_seen_" + token, true); }
+      else {
+        const done = responses.filter((x) => isDone(recs[x.response_id])).length;
+        const started = responses.filter((x) => isStarted(recs[x.response_id])).length;
+        if (started) toast(`👋 Welcome back — ${done} of ${responses.length} responses finished. Continuing where you left off.`);
+      }
       flushQueue();
     }
   }
@@ -170,6 +175,8 @@
   const listFor = (L) => responses.filter((r) => r.lang === L);
   const probResponses = (uid, L) => responses.filter((r) => r.uid === uid && r.lang === L);
   const curResp = () => respById[cur[lang]];
+  const showModel = (r) => !!(CFG.SHOW_MODEL_NAMES && r && r.model);
+  const respName = (r) => "Response " + r.label + (showModel(r) ? " · " + r.model : "");
 
   /* =================== saving =================== */
   // text_hash records which version of the response text the annotator saw.
@@ -201,7 +208,7 @@
           retryMs = 0; lastError = "";
         } catch (e) {
           lastError = e.message || String(e);
-          if (/invalid_token/.test(lastError)) { flushing = false; LS.del("bg2_token"); return renderLogin("Access code বাতিল হয়েছে।"); }
+          if (/invalid_token/.test(lastError)) { flushing = false; LS.del("bg2_token"); return renderLogin("Your access code is no longer valid."); }
           retryMs = Math.min(retryMs ? retryMs * 2 : 3000, 60000);
           clearTimeout(retryTimer); retryTimer = setTimeout(flushQueue, retryMs);
           break;
@@ -214,9 +221,27 @@
   function setPill() {
     const p = $("#pill"); if (!p) return;
     const n = Object.keys(queue).length;
-    if (!n) { p.className = "pill ok"; p.textContent = DEMO ? "✓ সেভ হয়েছে (ডেমো, এই ব্রাউজারে)" : "✓ সব সেভ হয়েছে"; p.title = ""; }
-    else if (lastError) { p.className = "pill err"; p.textContent = `⚠ ${n}টি সেভ বাকি — আবার চেষ্টা হচ্ছে`; p.title = lastError; }
-    else { p.className = "pill busy"; p.textContent = "সেভ হচ্ছে…"; p.title = ""; }
+    if (!n) { p.className = "pill ok"; p.textContent = DEMO ? "✓ All saved (demo, in this browser)" : "✓ All saved"; p.title = ""; }
+    else if (lastError) { p.className = "pill err"; p.textContent = `⚠ ${n} unsaved — retrying`; p.title = lastError; }
+    else { p.className = "pill busy"; p.textContent = "Saving…"; p.title = ""; }
+  }
+  // explicit "Save progress": commit time on the current response, push everything, confirm
+  async function saveNow(announce) {
+    commitTime();
+    const r = curResp(); if (r && isStarted(recs[r.response_id])) markDirty(r.response_id);
+    clearTimeout(markDirty._t);
+    savePos();
+    await flushQueue();
+    if (!announce) return;
+    const n = Object.keys(queue).length;
+    if (n) toast(`⚠ ${n} change${n > 1 ? "s are" : " is"} kept in this browser and will be sent when the connection is back.`, "err");
+    else toast(`✓ Progress saved${DEMO ? " in this browser" : ""}. You can close this page and continue later ${DEMO ? "by entering the same name" : "with the same code or link"}.`);
+  }
+  function toast(msg, kind) {
+    let t = $("#toast");
+    if (!t) { t = document.createElement("div"); t.id = "toast"; document.body.appendChild(t); }
+    t.className = "toast " + (kind || "ok"); t.textContent = msg;
+    clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.add("hidden"), 4500);
   }
   window.addEventListener("beforeunload", (e) => {
     commitTime();
@@ -244,8 +269,8 @@
   }
   function showNewBanner(diff) {
     const b = $("#newBanner"); if (!b) return;
-    b.innerHTML = `🆕 নতুন model response যোগ হয়েছে${diff > 0 ? ` (${diff}টি)` : ""}। আপনার কাজ সব সেভ থাকবে।
-      <button class="btn small primary" id="reloadData">এখন লোড করুন</button>`;
+    b.innerHTML = `🆕 New model responses were added${diff > 0 ? ` (${diff})` : ""}. All your work stays saved.
+      <button class="btn small primary" id="reloadData">Load now</button>`;
     b.classList.remove("hidden"); $(".layout").classList.add("with-banner");
     $("#reloadData").onclick = async () => { commitTime(); await flushQueue(); await loadAll(false); };
   }
@@ -254,16 +279,19 @@
   function renderShell() {
     $("#app").innerHTML = `
       <div class="top">
-        <div class="brand">BanglaGeo · Reasoning Annotation<small>${esc(me.name || me.id)}${DEMO ? " · ডেমো" : ""}</small></div>
+        <div class="brand">BanglaGeo · Reasoning Annotation<small>${esc(me.name || me.id)}${DEMO ? " · demo" : ""}</small></div>
         <div class="tabs" id="tabs"></div>
         <div class="spacer"></div>
         <span class="pill" id="pill"></span>
-        <div class="menu"><button class="btn" id="menuBtn">☰ মেনু</button>
+        <button class="btn primary" id="saveBtn" title="Save everything now (Ctrl/⌘+S). You can close the page and continue later.">💾 Save progress</button>
+        <div class="menu"><button class="btn" id="menuBtn">☰ Menu</button>
           <div class="menu-list hidden" id="menuList">
-            <button data-a="guide">📖 নির্দেশিকা ও শর্টকাট</button>
-            <button data-a="csv">⬇ আমার annotation (CSV)</button>
-            <button data-a="report">⬇ রঙিন রিপোর্ট (HTML)</button>
-            <button data-a="logout">↩ লগ আউট</button>
+            <button data-a="guide">📖 Guide &amp; shortcuts</button>
+            <button data-a="csv">⬇ My annotations (CSV)</button>
+            <button data-a="report">⬇ Colour report (HTML)</button>
+            <button data-a="backup">💾 Download progress file (JSON)</button>
+            <button data-a="restore">📂 Load progress file (JSON)</button>
+            <button data-a="logout">↩ Save &amp; log out</button>
           </div></div>
       </div>
       <div class="banner new hidden" id="newBanner"></div>
@@ -279,8 +307,11 @@
       if (a === "guide") showGuide();
       if (a === "csv") downloadCSV();
       if (a === "report") downloadReport();
-      if (a === "logout") { commitTime(); flushQueue(); LS.del("bg2_token"); location.reload(); }
+      if (a === "backup") downloadBackup();
+      if (a === "restore") pickBackup();
+      if (a === "logout") saveNow().then(() => { LS.del("bg2_token"); location.reload(); });
     };
+    $("#saveBtn").onclick = () => saveNow(true);
     setPill();
   }
 
@@ -324,22 +355,22 @@
         <div class="kicker">Problem ${pIdx + 1}/${problems.length}<span class="tag">${esc(p.topic || "")}</span>${p.class_level ? `<span class="tag">${esc(p.class_level)}</span>` : ""}</div>
         <div class="problem-text bn">${esc(p.problem)}</div>
         ${p.options ? `<div class="opts bn">${esc(p.options)}</div>` : ""}
-        ${img ? `<div class="diagram" id="diag" title="বড় করে দেখতে ক্লিক করুন"><img src="${img}" alt="diagram" onerror="this.parentNode.style.display='none'"></div>` : ""}
+        ${img ? `<div class="diagram" id="diag" title="Click to enlarge"><img src="${img}" alt="diagram" onerror="this.parentNode.style.display='none'"></div>` : ""}
         <div class="gold"><b>Gold answer</b><span class="bn">${esc(p.gold_answer || "—")}</span></div>
       </div>
       <div class="card">
-        <div class="kicker">এই প্রশ্নের responses (${siblings.length})</div>
+        <div class="kicker">Responses to this problem (${siblings.length})</div>
         <div class="chips">${siblings.map((s) => {
           const rr = recs[s.response_id];
           const cls = isDone(rr) ? "done" : isStarted(rr) ? "partial" : "";
-          return `<button class="chip ${cls} ${s.response_id === r.response_id ? "cur" : ""}" data-r="${esc(s.response_id)}" title="Response ${s.label}">${s.label}
+          return `<button class="chip ${cls} ${s.response_id === r.response_id ? "cur" : ""}" data-r="${esc(s.response_id)}" title="${esc(respName(s))}">${s.label}
             ${rr && rr.flag ? '<span class="fl">🚩</span>' : ""}${!seen[s.response_id] ? '<span class="nw">new</span>' : ""}</button>`;
         }).join("")}</div>
         <div class="pnav">
-          <button class="btn" id="pPrev" ${pIdx <= 0 ? "disabled" : ""}>← আগের প্রশ্ন</button>
-          <button class="btn" id="pNext" ${pIdx >= problems.length - 1 ? "disabled" : ""}>পরের প্রশ্ন →</button>
+          <button class="btn" id="pPrev" ${pIdx <= 0 ? "disabled" : ""}>← Previous problem</button>
+          <button class="btn" id="pNext" ${pIdx >= problems.length - 1 ? "disabled" : ""}>Next problem →</button>
         </div>
-        <details class="plist"><summary>সব প্রশ্নের তালিকা</summary>${plist}</details>
+        <details class="plist"><summary>All problems</summary>${plist}</details>
       </div>`;
     $("#left").querySelectorAll(".chip").forEach((c) => (c.onclick = () => goTo(c.dataset.r)));
     $("#left").querySelectorAll(".pi").forEach((c) => (c.onclick = () => goProblem(c.dataset.u)));
@@ -361,16 +392,17 @@
       <div class="card">
         <div class="resp-head">
           <h2>Response ${esc(r.label)}</h2>
-          <span class="tag">${lang === "bn" ? "বাংলা reasoning" : "English reasoning"}</span>
-          ${!seen[r.response_id] ? '<span class="tag" style="background:#ecfdf5;color:#059669">নতুন</span>' : ""}
+          ${showModel(r) ? `<span class="tag model-tag" title="Model">🤖 ${esc(r.model)}</span>` : ""}
+          <span class="tag">${esc((LANGS.find((L) => L.key === lang) || {}).label || lang)}</span>
+          ${!seen[r.response_id] ? '<span class="tag" style="background:#ecfdf5;color:#059669">new</span>' : ""}
           <span class="spacer"></span>
           <span class="pred">Model's answer: <b class="bn">${esc(r.predicted_answer || "—")}</b></span>
         </div>
-        ${changed ? `<div class="banner warn" style="margin:10px 0 0">⚠ আপনি annotate করার পর এই response-এর লেখা বদলেছে (model আবার চালানো হয়েছে)।
-          Highlight আর নম্বরগুলো একবার মিলিয়ে নিন।<button class="btn small" id="ackChanged">✓ মিলিয়ে দেখেছি</button></div>` : ""}
+        ${changed ? `<div class="banner warn" style="margin:10px 0 0">⚠ This response's text changed after you annotated it (the model was re-run).
+          Please re-check your highlights and scores.<button class="btn small" id="ackChanged">✓ I've checked</button></div>` : ""}
         <div class="sol bn" id="sol"></div>
-        <div class="hint">লেখা select করে <b>V/K/R/L</b> বাটন (বা কীবোর্ডে <kbd>V</kbd><kbd>K</kbd><kbd>R</kbd><kbd>L</kbd>) চাপলে highlight হবে।
-          Highlight-এ ক্লিক করলে dimension বদলানো বা মুছে ফেলা যাবে।</div>
+        <div class="hint">Select text, then press a <b>V/K/R/L</b> button (or the <kbd>V</kbd><kbd>K</kbd><kbd>R</kbd><kbd>L</kbd> keys) to highlight it.
+          Click a highlight to change its dimension or delete it.</div>
       </div>`;
     renderSolution();
     const ack = $("#ackChanged");
@@ -432,7 +464,7 @@
       if (inFold && inFold !== f) { html += "</span>"; inFold = null; }
       if (f && inFold !== f) {
         const key = r.response_id + "@" + f.s;
-        html += `<span class="fold ${openFold[key] ? "" : "collapsed"}" data-fold="${esc(key)}" data-label="↻ এই অংশটা আরও ${f.n} বার হুবহু repeat হয়েছে — দেখতে ক্লিক করুন">`;
+        html += `<span class="fold ${openFold[key] ? "" : "collapsed"}" data-fold="${esc(key)}" data-label="↻ This part is repeated ${f.n} more times — click to show">`;
         inFold = f;
       }
       const covering = R.highlights.map((h, idx) => ({ h, idx })).filter((x) => !x.h.lost && x.h.start <= a && x.h.end >= b);
@@ -440,7 +472,7 @@
       if (covering.length) {
         const top = DIM[covering[covering.length - 1].h.dim];
         const title = covering.map((x) => DIM[x.h.dim].label).join(" + ");
-        html += `<mark class="${covering.length > 1 ? "multi" : ""}" data-idx="${covering.map((x) => x.idx).join(",")}" title="${esc(title)} — ক্লিক করে বদলান/মুছুন"
+        html += `<mark class="${covering.length > 1 ? "multi" : ""}" data-idx="${covering.map((x) => x.idx).join(",")}" title="${esc(title)} — click to change / delete"
           style="background:${top.soft};box-shadow:inset 0 -2.5px 0 ${top.color}">${seg}</mark>`;
       } else html += `<span>${seg}</span>`;
     }
@@ -493,8 +525,8 @@
     const s = readSelection(); if (!s) { hideBar(); return; }
     pendingSel = s;
     const bar = $("#hlbar");
-    bar.innerHTML = DIMS.map((d) => `<button data-k="${d.key}" style="background:${d.color}" title="${esc(d.label)}">${d.short} · ${esc(d.label_bn)}</button>`).join("")
-      + `<button class="x" title="বাতিল">✕</button>`;
+    bar.innerHTML = DIMS.map((d) => `<button data-k="${d.key}" style="background:${d.color}" title="${esc(d.label)}">${d.short} · ${esc(d.label)}</button>`).join("")
+      + `<button class="x" title="Cancel">✕</button>`;
     bar.classList.remove("hidden");
     const bw = bar.offsetWidth, bh = bar.offsetHeight;
     let left = Math.max(8, Math.min(s.rect.left + window.scrollX, window.scrollX + document.documentElement.clientWidth - bw - 8));
@@ -524,14 +556,14 @@
   function openPop(anchor, idxs) {
     const r = curResp(); const R = rec(r.response_id);
     const pop = $("#pop");
-    pop.innerHTML = `<div style="font-weight:600;margin-bottom:6px">এই অংশের highlight</div>` + idxs.map((i) => {
+    pop.innerHTML = `<div style="font-weight:600;margin-bottom:6px">Highlights on this text</div>` + idxs.map((i) => {
       const h = R.highlights[i]; const d = DIM[h.dim];
       return `<div class="pr" style="--c:${d.color};--cs:${d.soft}">
         <div class="t bn">${esc(h.text)}</div>
         <div class="row">${DIMS.map((x) => `<button data-i="${i}" data-k="${x.key}" class="${x.key === h.dim ? "on" : ""}"
           style="${x.key === h.dim ? `background:${x.color};border-color:${x.color}` : `color:${x.color}`}" title="${esc(x.label)}">${x.short}</button>`).join("")}
-          <button class="del" data-del="${i}">🗑 মুছুন</button></div></div>`;
-    }).join("") + `<button class="btn small" id="popClose" style="width:100%">বন্ধ করুন</button>`;
+          <button class="del" data-del="${i}">🗑 Delete</button></div></div>`;
+    }).join("") + `<button class="btn small" id="popClose" style="width:100%">Close</button>`;
     pop.classList.remove("hidden");
     const rc = anchor.getBoundingClientRect();
     let left = Math.min(rc.left + window.scrollX, window.scrollX + document.documentElement.clientWidth - pop.offsetWidth - 8);
@@ -556,24 +588,24 @@
       ${DIMS.map((d) => {
         const v = R[d.key]; const mine = R.highlights.map((h, idx) => ({ h, idx })).filter((x) => x.h.dim === d.key);
         return `<div class="dim ${focusDim === d.key ? "focus" : ""}" style="--c:${d.color};--cs:${d.soft}" data-d="${d.key}">
-          <div class="dh"><span class="sw"></span>${esc(d.label)} <span style="font-weight:500;color:var(--ink3)">· ${esc(d.label_bn)}</span><kbd class="key">${d.short}</kbd></div>
-          <div class="q bn">${esc(d.question_bn)}</div>
+          <div class="dh"><span class="sw"></span>${esc(d.label)}<kbd class="key">${d.short}</kbd></div>
+          <div class="q">${esc(d.question)}</div>
           <div class="lv">${[2, 1, 0].map((n) => `<button data-n="${n}" class="${v === n ? "on" : ""}">${n}<small>${n === 2 ? "no error" : n === 1 ? "partial" : "severe"}</small></button>`).join("")}</div>
           <div class="ldesc">${v != null ? esc(d.levels[v]) : ""}</div>
-          ${(v === 0 || v === 1) && !mine.length ? `<div class="need-hl">✏️ ভুলটা কোথায়, লেখার মধ্যে highlight করুন</div>` : ""}
+          ${(v === 0 || v === 1) && !mine.length ? `<div class="need-hl">✏️ Highlight where the error is in the text</div>` : ""}
           <div class="hls">${mine.map((x) => `<div class="hl-item ${x.h.lost ? "lost" : ""}">
-            <span class="tx bn" data-flash="${x.idx}" title="${esc(x.h.text)}">${x.h.lost ? "⚠ খুঁজে পাওয়া যায়নি: " : ""}“${esc(x.h.text)}”</span>
-            <button data-del="${x.idx}" title="মুছুন">✕</button></div>`).join("")}</div>
+            <span class="tx bn" data-flash="${x.idx}" title="${esc(x.h.text)}">${x.h.lost ? "⚠ Not found: " : ""}“${esc(x.h.text)}”</span>
+            <button data-del="${x.idx}" title="Delete">✕</button></div>`).join("")}</div>
         </div>`;
       }).join("")}
       <div class="checks">
-        <label><input type="checkbox" id="flag" ${R.flag ? "checked" : ""}> 🚩 review দরকার</label>
-        <label><input type="checkbox" id="unsure" ${R.unsure ? "checked" : ""}> 🤔 নিশ্চিত নই</label>
+        <label><input type="checkbox" id="flag" ${R.flag ? "checked" : ""}> 🚩 Needs review</label>
+        <label><input type="checkbox" id="unsure" ${R.unsure ? "checked" : ""}> 🤔 Not sure</label>
       </div>
-      <textarea id="comment" class="bn" placeholder="মন্তব্য (ঐচ্ছিক)…">${esc(R.comment)}</textarea>
-      <div class="navbtns"><button class="btn" id="prev" ${i <= 0 ? "disabled" : ""}>← আগে</button>
-        <button class="btn primary" id="next">${i >= list.length - 1 ? "শেষ ✓" : "সেভ ও পরেরটা →"}</button></div>
-      <div class="hint">শর্টকাট: <kbd>V</kbd>/<kbd>K</kbd>/<kbd>R</kbd>/<kbd>L</kbd> বাছাই → <kbd>2</kbd>/<kbd>1</kbd>/<kbd>0</kbd>, <kbd>Enter</kbd> পরেরটা, <kbd>[</kbd> আগেরটা</div>
+      <textarea id="comment" class="bn" placeholder="Comment (optional)…">${esc(R.comment)}</textarea>
+      <div class="navbtns"><button class="btn" id="prev" ${i <= 0 ? "disabled" : ""}>← Previous</button>
+        <button class="btn primary" id="next">${i >= list.length - 1 ? "Finish ✓" : "Save & next →"}</button></div>
+      <div class="hint">Shortcuts: pick <kbd>V</kbd>/<kbd>K</kbd>/<kbd>R</kbd>/<kbd>L</kbd> → <kbd>2</kbd>/<kbd>1</kbd>/<kbd>0</kbd>, <kbd>Enter</kbd> next, <kbd>[</kbd> previous, <kbd>Ctrl/⌘+S</kbd> save</div>
     </div>`;
     $("#right").querySelectorAll(".dim").forEach((el) => {
       const k = el.dataset.d;
@@ -626,8 +658,8 @@
     if (j >= list.length) {
       const left = list.filter((x) => !isDone(recs[x.response_id])).length;
       commitTime(); leaveResponse();
-      openModal(left ? `<h2>এই tab-এ আর ${left}টি response বাকি</h2><p>বাম পাশের তালিকা থেকে অসম্পূর্ণ (হলুদ বা সাদা) response গুলো খুলুন।</p>`
-                     : `<h2>🎉 এই tab-এর সব শেষ!</h2><p>ধন্যবাদ। অন্য tab-এ কাজ বাকি থাকলে সেটায় যান।</p>`);
+      openModal(left ? `<h2>${left} response${left > 1 ? "s" : ""} left in this tab</h2><p>Open the unfinished (yellow or white) responses from the list on the left.</p>`
+                     : `<h2>🎉 This tab is complete!</h2><p>Thank you. If the other tab still has work, switch to it.</p>`);
       return;
     }
     goTo(list[j].response_id);
@@ -635,6 +667,7 @@
 
   document.addEventListener("keydown", (e) => {
     if (!curResp() || !$("#modal").classList.contains("hidden")) { if (e.key === "Escape") closeModal(); return; }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") { e.preventDefault(); saveNow(true); return; }
     const tag = (e.target.tagName || "").toLowerCase();
     if (tag === "textarea" || tag === "input" || e.ctrlKey || e.metaKey || e.altKey) return;
     const k = e.key.toLowerCase();
@@ -658,46 +691,48 @@
   /* =================== modal / guide =================== */
   function openModal(html, bare) {
     const m = $("#modal");
-    m.innerHTML = bare ? html : `<div class="box">${html}<div style="text-align:right;margin-top:14px"><button class="btn primary" id="mClose">ঠিক আছে</button></div></div>`;
+    m.innerHTML = bare ? html : `<div class="box">${html}<div style="text-align:right;margin-top:14px"><button class="btn primary" id="mClose">OK</button></div></div>`;
     m.classList.remove("hidden");
     m.onclick = (e) => { if (e.target === m || bare) closeModal(); };
     const c = $("#mClose"); if (c) c.onclick = closeModal;
   }
   function closeModal() { $("#modal").classList.add("hidden"); }
   function showGuide() {
-    openModal(`<h2>নির্দেশিকা</h2>
-      <p>প্রতিটি প্রশ্নের জন্য কয়েকটি AI মডেলের সমাধান দেখানো হবে। মডেলের নাম লুকানো আছে (Response A, B, C…), আর ক্রম প্রত্যেক annotator-এর জন্য আলাদা।
-      উপরের <b>দুটি tab</b>-এ বাংলা ও ইংরেজি reasoning আলাদা আছে, দুটোই করতে হবে।</p>
+    openModal(`<h2>Guide</h2>
+      <p>For each problem you will see solutions from several AI models${CFG.SHOW_MODEL_NAMES ? " (the model name is shown above each response)" : ". Model names are hidden (Response A, B, C…)"}, and the order is different for every annotator.
+      The <b>two tabs</b> at the top hold Bangla and English reasoning separately; please do both.</p>
       <ol>
-        <li>বাম পাশে প্রশ্ন, চিত্র (ক্লিক করলে বড় হবে) আর সঠিক উত্তর দেখুন।</li>
-        <li>মাঝখানে মডেলের সমাধান পড়ুন।</li>
-        <li>ডান পাশে ৪টি dimension-এ <b>2 / 1 / 0</b> দিন (2 = কোনো ভুল নেই, 1 = আংশিক ভুল, 0 = গুরুতর ভুল)।</li>
-        <li><b>1 বা 0 দিলে</b> ভুলটা কোথায় সেটা লেখার মধ্যে select করে ঐ dimension-এর বাটন চাপুন (highlight)।
-            কোনো highlight-এ ক্লিক করলে dimension বদলানো বা মুছে ফেলা যাবে। ডান পাশের তালিকার ✕ দিয়েও মোছা যায়।</li>
-        <li>কোনো কিছু নিয়ে সন্দেহ থাকলে <b>🤔 নিশ্চিত নই</b>, আর সমস্যা থাকলে <b>🚩 review দরকার</b> টিক দিন।</li>
+        <li>On the left, read the problem, the diagram (click to enlarge) and the correct answer.</li>
+        <li>In the middle, read the model's solution.</li>
+        <li>On the right, give each of the 4 dimensions a <b>2 / 1 / 0</b> (2 = no error, 1 = partial error, 0 = severe error).</li>
+        <li><b>If you give 1 or 0</b>, select the wrong part of the text and press that dimension's button (highlight).
+            Click a highlight to change its dimension or delete it. The ✕ in the list on the right also deletes it.</li>
+        <li>If you are unsure about something, tick <b>🤔 Not sure</b>; if there is a problem with the item, tick <b>🚩 Needs review</b>.</li>
       </ol>
       <table class="rub"><tr><th>Dimension</th><th>2</th><th>1</th><th>0</th></tr>
-        ${DIMS.map((d) => `<tr><td><b style="color:${d.color}">${esc(d.label)}</b><br><span class="bn">${esc(d.label_bn)}</span><br><small class="bn">${esc(d.question_bn)}</small></td>
+        ${DIMS.map((d) => `<tr><td><b style="color:${d.color}">${esc(d.label)}</b><br><small>${esc(d.question)}</small></td>
           <td>${esc(d.levels[2])}</td><td>${esc(d.levels[1])}</td><td>${esc(d.levels[0])}</td></tr>`).join("")}</table>
-      <p><b>শর্টকাট:</b> <kbd>V</kbd> <kbd>K</kbd> <kbd>R</kbd> <kbd>L</kbd> দিয়ে dimension বাছাই করে <kbd>2</kbd>/<kbd>1</kbd>/<kbd>0</kbd> চাপুন।
-        লেখা select করা অবস্থায় <kbd>V</kbd>/<kbd>K</kbd>/<kbd>R</kbd>/<kbd>L</kbd> চাপলে সেই dimension-এ highlight হবে।
-        <kbd>Enter</kbd> = পরেরটা, <kbd>[</kbd> = আগেরটা। একই নম্বরে আবার ক্লিক করলে নম্বর মুছে যায়।</p>
-      <p>সব কিছু নিজে থেকেই সার্ভারে সেভ হয় (উপরে সবুজ "✓ সব সেভ হয়েছে")। ইন্টারনেট না থাকলে কাজ ব্রাউজারে জমা থাকে এবং পরে নিজে থেকেই সেভ হয়।
-        নতুন মডেলের response যোগ হলে উপরে একটা নোটিশ আসবে।</p>`);
+      <p><b>Shortcuts:</b> pick a dimension with <kbd>V</kbd> <kbd>K</kbd> <kbd>R</kbd> <kbd>L</kbd>, then press <kbd>2</kbd>/<kbd>1</kbd>/<kbd>0</kbd>.
+        With text selected, <kbd>V</kbd>/<kbd>K</kbd>/<kbd>R</kbd>/<kbd>L</kbd> highlights it in that dimension.
+        <kbd>Enter</kbd> = next, <kbd>[</kbd> = previous, <kbd>Ctrl/⌘+S</kbd> = save. Clicking the same score again clears it.</p>
+      <p><b>Saving &amp; continuing later:</b> every change is saved automatically${DEMO ? " in this browser" : " to the server"} (green "✓ All saved" at the top).
+        You can also press <b>💾 Save progress</b> at any time. To continue later, come back and ${DEMO ? "enter the <b>same name</b>" : "use the <b>same code or link</b>"} —
+        you will return to the response you were on. ${DEMO ? "To move your work to another computer or browser, use ☰ Menu → <b>Download progress file</b>, then <b>Load progress file</b> there." : "If the internet drops, your work waits in the browser and is sent automatically later."}
+        A notice appears at the top when new model responses are added.</p>`);
   }
 
   /* =================== downloads =================== */
   function evidence(R, k) { return R.highlights.filter((h) => h.dim === k).map((h) => h.text).join("  |  "); }
   function downloadCSV() {
     commitTime();
-    const cols = ["annotator", "lang", "problem_no", "uid", "response", "response_id", ...DIMS.map((d) => d.key), "flag", "unsure", "comment",
+    const cols = ["annotator", "lang", "problem_no", "uid", "response", ...(CFG.SHOW_MODEL_NAMES ? ["model"] : []), "response_id", ...DIMS.map((d) => d.key), "flag", "unsure", "comment",
       ...DIMS.map((d) => d.key + "_evidence"), "highlights", "seconds", "updated_at"];
     const q = (v) => { if (v == null) return ""; if (typeof v === "object") v = JSON.stringify(v); v = String(v); return /[",\n\r]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
     const lines = [cols.join(",")];
     responses.forEach((r) => {
       const R = recs[r.response_id]; if (!isStarted(R)) return;
       const row = { annotator: me.id, lang: r.lang, problem_no: problems.findIndex((p) => p.uid === r.uid) + 1, uid: r.uid,
-        response: r.label, response_id: r.response_id, flag: R.flag, unsure: R.unsure, comment: R.comment,
+        response: r.label, model: r.model, response_id: r.response_id, flag: R.flag, unsure: R.unsure, comment: R.comment,
         highlights: R.highlights.map(({ dim, start, end, text }) => ({ dim, start, end, text })),
         seconds: Math.round(R.seconds || 0), updated_at: R.updated_at };
       DIMS.forEach((d) => { row[d.key] = R[d.key]; row[d.key + "_evidence"] = evidence(R, d.key); });
@@ -719,7 +754,7 @@
         let sol = "", i = 0;
         while (i < n) { const c = cover[i]; let j = i + 1; while (j < n && cover[j] === c) j++;
           const seg = esc(raw.slice(i, j)); sol += c ? `<mark style="background:${DIM[c].soft};box-shadow:inset 0 -2.5px 0 ${DIM[c].color};color:inherit">${seg}</mark>` : seg; i = j; }
-        body += `<div class="resp"><div class="rh">P${problems.indexOf(p) + 1} · ${esc(p.topic || "")} · Response ${esc(r.label)}</div>
+        body += `<div class="resp"><div class="rh">P${problems.indexOf(p) + 1} · ${esc(p.topic || "")} · ${esc(respName(r))}</div>
           <div class="pb">${esc(p.problem)}</div>
           <div class="sc">${DIMS.map((d) => `<b style="color:${d.color}">${esc(d.label)}:</b> ${R[d.key] == null ? "–" : R[d.key]}`).join(" &nbsp; ")}
           ${R.flag ? " &nbsp; 🚩" : ""}${R.unsure ? " &nbsp; 🤔" : ""}</div>
@@ -733,6 +768,33 @@
       .sol{white-space:pre-wrap;line-height:1.9;font-size:14px;margin-top:8px}</style></head>
       <body><h1>Annotation report — ${esc(me.name || me.id)}</h1><div>${legend}</div>${body}</body></html>`;
     save(new Blob([doc], { type: "text/html;charset=utf-8" }), `report_${me.id}.html`);
+  }
+  // progress file: lets an annotator move their work to another browser / computer
+  function downloadBackup() {
+    commitTime();
+    const out = { tool: "banglageo-annotation", version: 2, annotator: me.id, saved_at: new Date().toISOString(),
+      position: Object.assign({}, cur), tab: lang,
+      annotations: Object.values(recs).filter(isStarted).map((R) => Object.assign({ response_id: R.response_id }, payload(R))) };
+    save(new Blob([JSON.stringify(out, null, 1)], { type: "application/json" }), `progress_${me.id}.json`);
+    toast(`✓ Progress file downloaded (${out.annotations.length} responses).`);
+  }
+  function pickBackup() {
+    const inp = document.createElement("input"); inp.type = "file"; inp.accept = ".json,application/json";
+    inp.onchange = async () => {
+      const f = inp.files && inp.files[0]; if (!f) return;
+      let d; try { d = JSON.parse(await f.text()); } catch (e) { return toast("⚠ That file is not a valid progress file.", "err"); }
+      if (!d || !Array.isArray(d.annotations)) return toast("⚠ That file is not a valid progress file.", "err");
+      const mine = d.annotations.filter((a) => respById[a.response_id]);
+      const clash = mine.filter((a) => isStarted(recs[a.response_id])).length;
+      const replace = !clash || confirm(`${clash} response(s) in the file are already annotated here. Replace them with the file's version?\n(Cancel = only load the others.)`);
+      const newer = mine.filter((a) => replace || !isStarted(recs[a.response_id]));
+      newer.forEach((a) => { recs[a.response_id] = normRec(a); markDirty(a.response_id); });
+      if (d.position) Object.entries(d.position).forEach(([L, rid]) => { if (respById[rid]) cur[L] = rid; });
+      if (d.tab && listFor(d.tab).length) lang = d.tab;
+      renderAll(); await saveNow();
+      toast(`✓ Loaded ${newer.length} of ${d.annotations.length} responses from the file.`);
+    };
+    inp.click();
   }
   function save(blob, name) { const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000); }
 
