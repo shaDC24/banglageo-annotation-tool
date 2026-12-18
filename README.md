@@ -23,10 +23,18 @@ python tools/push_responses.py --site-bundle --upload
 
 Use a fresh project or verify that existing question and response IDs match before uploading. Older deployments with hashed IDs need a separate migration to retain links to existing ratings. The site uses numeric question IDs and joins the supplied raw exports by normalized question and diagram filename.
 
+## Annotator ID login
+
+Existing v2 deployments should first sync any outstanding work and download a JSON backup. Run `supabase/annotator_id_login.sql` once in the Supabase SQL Editor and deploy the updated website. New projects use `supabase/schema.sql` directly. Existing saved work is keyed by annotator ID. Old links no longer sign anyone in.
+
+Register IDs with `python tools/make_annotators.py A1 A2` or reuse the active IDs already registered. Everyone opens the same site URL and enters their own case-sensitive ID. Choose **Menu → Save & log out** on shared devices. Use `python tools/make_annotators.py --list` to check IDs. Set `active` to false to prevent future access.
+
+**Access warning** — Anyone with the site URL who knows or guesses an active ID can read and edit its work and view its history. Use a trusted group and avoid personal data. Admin access still requires a separate secret token.
+
 ## Saving, editing and returning
 
-- The demo remembers the same name in the same browser profile and site address. In demo mode anyone with access to that browser and name can reopen the work. Keep a JSON backup before clearing browser data or changing devices.
-- Return to the last response and scroll position in each language. With the updated Supabase schema, the same access code also restores the latest synced view on another device. Wait for sync before switching devices. Avoid editing the same response in two places at once.
+- The demo remembers the same ID in the same browser profile and site address. In demo mode anyone with access to that browser and ID can reopen the work. Keep a JSON backup before clearing browser data or changing devices.
+- Return to the last response and scroll position in each language. With the updated Supabase schema, the same annotator ID also restores the latest synced view on another device. Wait for sync before switching devices. Avoid editing the same response in two places at once.
 - Use Undo and Redo for the current response during the session. Keyboard shortcuts are Ctrl or Command + Z and Ctrl or Command + Shift + Z. The comment box keeps native text editing shortcuts.
 - Version history restores scores, comments, highlights and review flags. Restoration is itself an editable change. The demo retains up to 12 earlier saved versions per response. The server view reads the last 40 saves and groups consecutive identical annotations.
 - Save progress also retries pending edits. If local storage fails, keep the page open and use Menu → Download progress file before freeing space. JSON includes partial work, flags, highlights and reading positions. It does not contain undo stacks or earlier saved versions.
@@ -42,7 +50,7 @@ Use a fresh project or verify that existing question and response IDs match befo
 | `supabase/schema.sql` | Run once in the new Supabase project |
 | `tools/pick_problems.py` | Picks the problems (already done: `problems_selected.txt`, 20 problems) |
 | `tools/push_responses.py` | Uploads model responses to the database (run again to add new models) |
-| `tools/make_annotators.py` | Creates a private link for each annotator, plus an admin token |
+| `tools/make_annotators.py` | Registers annotator IDs and optionally creates an admin token |
 | `tools/export.py` | Backup: all annotations, history, agreement, and per-model mean scores |
 | `demo/` | Data for the offline preview (not needed in a deployment) |
 
@@ -52,10 +60,10 @@ Use a fresh project or verify that existing question and response IDs match befo
 - **Highlights can be edited.** Clicking a highlight lets you change its dimension or delete it (🗑). The ✕ in the right-hand list also deletes it. Highlights may overlap.
 - **Bangla and English reasoning have separate tabs**, and each tab has its own progress counter.
 - **Model names are shown** above each response (set `SHOW_MODEL_NAMES: false` in `config.js` for blind evaluation: then only Response A, B, C… is shown). Each annotator sees the responses in a different random order.
-- **Save & continue later.** Work saves automatically; the **💾 Save progress** button (or Ctrl/⌘+S) saves on demand. Coming back with the same code/link (or the same name in the demo) resumes at the last response. ☰ Menu → *Download / Load progress file* moves work between browsers.
+- **Save & continue later.** Work saves automatically; the **💾 Save progress** button (or Ctrl/⌘+S) saves on demand. Coming back with the same ID resumes at the last response. ☰ Menu → *Download / Load progress file* moves work between browsers.
 - **The interface is fully in English.** (The problems and model responses themselves stay in their original language.)
 - **Saves are reliable.** Every change goes to the server, and errors are checked properly. If the internet drops, the work waits in the browser and is sent automatically later. The top bar shows "✓ All saved" or how many saves are still pending. Every save is also stored in a history table.
-- **Security.** Each annotator gets a private link (token). Nobody can see or change anyone else's data, and nobody can delete anything.
+- **Access.** Registered annotators use their assigned IDs. The admin token stays private.
 - **Repeated text is folded.** When a model repeats the same lines again and again (like Kimi's loop), it shows as "↻ repeated 47 more times".
 - **Keyboard shortcuts**, a 🚩 review / 🤔 unsure option, time spent per response, a zoomable diagram, and a guide page.
 - **If a response changes after a re-run**, the annotator sees a warning, and the highlights move to the right place in the new text.
@@ -79,7 +87,7 @@ run models (lab GPU)  ->  raw CSVs (human_evaluation/, model_raw_output/)
 | Create the Supabase project, run `supabase/schema.sql`, put the URL + anon key in `config.js` | one person (owner of the Supabase account) | once |
 | Deploy the website (GitHub Pages: pushing this repo is enough) | one person | whenever the code changes |
 | Upload model responses (`push_responses.py`) | whoever ran the model | whenever a model is added or re-run |
-| Create annotator links (`make_annotators.py`) | one person | once, and again for new people |
+| Register annotator IDs (`make_annotators.py`) | one person | once, and again for new people |
 | Watch progress, take backups (`admin.html`, `export.py`) | anyone with the admin token | daily |
 
 **What you need:**
@@ -167,8 +175,7 @@ PaliGemma is excluded automatically. To exclude more models, add `--exclude <mod
 ```bash
 python3 $T/make_annotators.py --site https://<your-site> A1:<name> A2:<name> A3:<name> --admin
 ```
-This prints one link per annotator and an **admin token**. Send each person **only their own link**.
-To see the links again later, run `--list`.
+Share the common site address and each person's assigned ID. Keep the admin token private.
 
 ---
 
@@ -193,7 +200,7 @@ Running the same command again is safe: unchanged responses are skipped, and cha
 cd <this folder>
 python3 -m http.server 8000
 ```
-Open <http://localhost:8000> in a browser and enter any name. The demo data is your real 20 problems with Bangla and English model responses (`demo/demo_data.json`). Everything saves in that browser only.
+Open <http://localhost:8000> in a browser and enter any ID. The demo data is your real 20 problems with Bangla and English model responses (`demo/demo_data.json`). Everything saves in that browser only.
 (Double-clicking `index.html` won't work, because the browser blocks loading the data file. You need the server above.)
 
 ## Current data notes
@@ -208,7 +215,7 @@ Edit `DIMENSIONS` in `config.js`. Changing the 4 `key`s needs the database colum
 
 | You see | Cause / fix |
 |---|---|
-| Login says "This code is not valid" | The token at the end of the link was copied wrong. Show the right links with `make_annotators.py --list`. |
+| ID incorrect or inactive | Verify the ID, capitalization, active status and database migration. |
 | The site says "demo" and saves only in the browser | `SUPABASE_URL` / `SUPABASE_ANON_KEY` in `config.js` are empty, or GitHub Pages hasn't updated after the push yet (wait 1–2 minutes). |
 | "Cannot reach the server" | The URL in `config.js` is wrong, or `schema.sql` was never run. |
 | Red "⚠ N unsaved — retrying" at the top | No internet, or a server problem. The work is kept in the browser and retried automatically. Don't close the tab. |
@@ -217,5 +224,5 @@ Edit `DIMENSIONS` in `config.js`. Changing the 4 `key`s needs the database colum
 | `push_responses.py`: "401 / permission denied" | You used the anon key instead of the service_role key. |
 | `[bn] problems: 0/20` | `--files` or `--prompt` is wrong, or you ran it from the wrong folder. |
 | A new model was uploaded but annotators don't see it | The notice appears within ~1.5 minutes. If it doesn't, ask them to reload the page (no work is lost). |
-| An annotator lost their link | `make_annotators.py --site <url> --list` |
+| An annotator forgot their ID | Run `python tools/make_annotators.py --list`. |
 | Remove an annotator | Supabase → Table editor → `annotators` → set `active` = false. Their earlier work is kept. |

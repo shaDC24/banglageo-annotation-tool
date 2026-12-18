@@ -96,7 +96,7 @@
   const API = DEMO ? MockAPI : SupaAPI;
 
   /* =================== state =================== */
-  let token = null, me = null;
+  let annotatorId = null, me = null;
   let problems = [], probByUid = {}, responses = [], respById = {};
   let recs = {};               // response_id -> annotation record
   let stamp = null;
@@ -107,46 +107,63 @@
   let focusDim = null;         // dimension selected via keyboard
   let seen = {};               // response_ids present at first load (for "new" badges)
   let tick = null, lastActive = Date.now();
-  const qKey = () => "bg2_queue_" + token;
+  const qKey = () => "bg2_queue_" + storageId();
 
   /* =================== boot / login =================== */
+  // A demo ID must never auto-open an account on a connected project.
+  const sessionKey = DEMO ? "bg2_demo_id" : "bg2_id_" + CFG.SUPABASE_URL;
+  const storageId = () => DEMO ? annotatorId : CFG.SUPABASE_URL + "|" + annotatorId;
   async function boot() {
     const u = new URL(location.href);
-    const k = u.searchParams.get("k");
-    if (k) { LS.set("bg2_token", k); u.searchParams.delete("k"); history.replaceState(null, "", u.toString()); }
-    token = LS.get("bg2_token", null);
-    if (!token) return renderLogin();
+    if (u.searchParams.has("k")) {
+      u.searchParams.delete("k");
+      history.replaceState(null, "", u.toString());
+    }
+    LS.del("bg2_token");
+    annotatorId = LS.get(sessionKey, null);
+    if (!annotatorId) return renderLogin();
     await loadAll(true);
   }
 
   function renderLogin(msg) {
-    $("#app").innerHTML = `<div class="login">
+    $("#app").innerHTML = `<form class="login">
       <h2 style="margin-top:0">BanglaGeo · Reasoning Annotation</h2>
-      <p style="color:var(--ink2);margin:0">Enter the <b>access code</b> you were given (or click the link you received by email).</p>
-      ${DEMO ? `<p class="hint">Demo mode: enter any name. Your work is saved in this browser under that name — enter the <b>same name</b> later to continue where you left off.</p>` : `<p class="hint">Your work is saved automatically. Use the same code or link later to continue where you left off.</p>`}
-      <input id="code" placeholder="${DEMO ? "your name" : "access code"}" autocomplete="off">
-      ${msg ? `<div class="err">${esc(msg)}</div>` : ""}
-      <button class="btn primary block" id="go">Start →</button></div>`;
-    const go = () => { const v = $("#code").value.trim(); if (!v) return; LS.set("bg2_token", v); token = v; loadAll(true); };
-    $("#go").onclick = go; $("#code").onkeydown = (e) => { if (e.key === "Enter") go(); }; $("#code").focus();
+      <label for="code"><b>Annotator ID</b></label>
+      <input id="code" placeholder="Enter your ID" autocapitalize="off" spellcheck="false" autocomplete="off" required>
+      <p class="hint">${DEMO ? "Demo mode. Use the same ID in this browser to resume." : "Enter your assigned ID exactly as given. On a shared device, save and log out when finished."}</p>
+      ${msg ? `<div class="err" role="alert">${esc(msg)}</div>` : ""}
+      <button type="submit" class="btn primary block" id="go">Log in</button></form>`;
+    $(".login").onsubmit = (event) => {
+      event.preventDefault();
+      const id = $("#code").value.trim();
+      if (!id || $("#go").disabled) return;
+      $("#go").disabled = true;
+      annotatorId = id;
+      loadAll(true);
+    };
+    $("#code").focus();
   }
 
   async function loadAll(first) {
     let w;
-    try { w = await API.workload(token); }
+    try { w = await API.workload(annotatorId); }
     catch (e) {
-      if (/invalid_token/.test(e.message)) { LS.del("bg2_token"); return renderLogin("This code is not valid."); }
+      if (/invalid_token|invalid_annotator_id/.test(e.message)) {
+        LS.del(sessionKey); annotatorId = null;
+        return renderLogin("This ID is incorrect or inactive. Check the spelling and capitalization.");
+      }
       $("#app").innerHTML = `<div class="center-msg">Cannot reach the server (${esc(e.message)}). <button class="btn" onclick="location.reload()">Try again</button></div>`;
       return;
     }
     me = w.annotator; stamp = w.stamp;
+    if (first) LS.set(sessionKey, annotatorId);
     problems = (w.problems || []).slice().sort((a, b) => (a.sort_order - b.sort_order) || String(a.uid).localeCompare(b.uid));
     probByUid = Object.fromEntries(problems.map((p) => [p.uid, p]));
     responses = (w.responses || []).slice().sort((a, b) =>
       (probByUid[a.uid].sort_order - probByUid[b.uid].sort_order) || a.ord - b.ord);
     respById = Object.fromEntries(responses.map((r) => [r.response_id, r]));
 
-    const seenKey = "bg2_seen_" + token;
+    const seenKey = "bg2_seen_" + storageId();
     const prevSeen = LS.get(seenKey, null);
     seen = prevSeen ? Object.fromEntries(prevSeen.map((x) => [x, 1])) : Object.fromEntries(responses.map((r) => [r.response_id, 1]));
     if (!prevSeen) LS.set(seenKey, Object.keys(seen));
@@ -169,20 +186,20 @@
         restorePosition(view);
       }
     }
-    const saved = LS.get("bg2_pos_" + token, {});
+    const saved = LS.get("bg2_pos_" + storageId(), {});
     LANGS.forEach((L) => {
       const list = listFor(L.key);
       if (!list.length) return;
       cur[L.key] = (saved[L.key] && respById[saved[L.key]]) ? saved[L.key]
         : (list.find((r) => !isDone(recs[r.response_id])) || list[0]).response_id;
     });
-    lang = LS.get("bg2_tab_" + token, lang);
+    lang = LS.get("bg2_tab_" + storageId(), lang);
     if (!listFor(lang).length) lang = (LANGS.find((L) => listFor(L.key).length) || LANGS[0]).key;
 
     renderShell(); renderAll();
     if (first) {
       startTimers();
-      if (!LS.get("bg2_guide_seen_" + token, false)) { showGuide(); LS.set("bg2_guide_seen_" + token, true); }
+      if (!LS.get("bg2_guide_seen_" + storageId(), false)) { showGuide(); LS.set("bg2_guide_seen_" + storageId(), true); }
       else {
         const done = responses.filter((x) => isDone(recs[x.response_id])).length;
         const started = responses.filter((x) => isStarted(recs[x.response_id])).length;
@@ -262,7 +279,7 @@
     const rid = cur[lang];
     openModal("<h2>Version history</h2><p>Loading saved annotations…</p>");
     try {
-      const versions = await API.history(token, rid);
+      const versions = await API.history(annotatorId, rid);
       if (rid !== cur[lang] || $("#modal").classList.contains("hidden")) return;
       const current = signature(rec(rid));
       let last = current;
@@ -325,7 +342,7 @@
       const item = queue[rid];
       if (!item) continue;
       try {
-        const res = await API.save(token, rid, item.data);
+        const res = await API.save(annotatorId, rid, item.data);
         if (!res || !res.ok) throw Error("Save was not confirmed");
         if (queue[rid] === item) {
           delete queue[rid];
@@ -369,8 +386,8 @@
     const r = curResp(); if (r && isStarted(recs[r.response_id])) markDirty(r.response_id);
     clearTimeout(markDirty._t);
     savePos(); saveView();
-    if (storageErrors.has("bg2_token")) LS.set("bg2_token", token);
-    if (storageErrors.has("bg2_tab_" + token)) LS.set("bg2_tab_" + token, lang);
+    if (storageErrors.has(sessionKey)) LS.set(sessionKey, annotatorId);
+    if (storageErrors.has("bg2_tab_" + storageId())) LS.set("bg2_tab_" + storageId(), lang);
     if (inFlight) await inFlight;
     if (Object.keys(queue).length) await flushQueue();
     if (syncViews) {
@@ -404,7 +421,7 @@
     if (Object.keys(queue).length || storageErrors.size) { flushQueue(); e.preventDefault(); e.returnValue = ""; }
   });
 
-  window.addEventListener("online", () => { if (token) { flushQueue(); flushView(); } });
+  window.addEventListener("online", () => { if (annotatorId) { flushQueue(); flushView(); } });
   window.addEventListener("pagehide", saveView);
   document.addEventListener("visibilitychange", () => {
     if (document.hidden && curResp()) { saveView(); flushView(); if (Object.keys(queue).length) flushQueue(); }
@@ -424,7 +441,7 @@
     setInterval(commitTime, 5000);
     setInterval(async () => {
       try {
-        const s = await API.stamp(token);
+        const s = await API.stamp(annotatorId);
         if (s && stamp && (s.n !== stamp.n || s.t !== stamp.t)) showNewBanner(s.n - stamp.n);
       } catch (e) {}
     }, (CFG.POLL_SECONDS || 90) * 1000);
@@ -441,7 +458,7 @@
   function renderShell() {
     $("#app").innerHTML = `
       <div class="top">
-        <div class="brand">BanglaGeo · Reasoning Annotation<small>${esc(me.name || me.id)}${DEMO ? " · demo" : ""}</small></div>
+        <div class="brand">BanglaGeo · Reasoning Annotation<small>${esc(me.name && me.name !== me.id ? me.name + " · " + me.id : me.id)}${DEMO ? " · demo" : ""}</small></div>
         <div class="tabs" id="tabs"></div>
         <div class="spacer"></div>
         <span class="pill" id="pill" role="status" aria-live="polite"></span>
@@ -471,7 +488,7 @@
       if (a === "report") downloadReport();
       if (a === "backup") downloadBackup();
       if (a === "restore") pickBackup();
-      if (a === "logout") saveNow().then(ok => { if (ok && LS.del("bg2_token")) { activeView = null; location.reload(); } });
+      if (a === "logout") saveNow().then(ok => { if (ok && LS.del(sessionKey)) { activeView = null; location.reload(); } });
     };
     $("#saveBtn").onclick = () => saveNow(true);
     setPill();
@@ -488,14 +505,14 @@
   function switchTab(L) {
     if (L === lang || !listFor(L).length) return;
     commitTime(); leaveResponse();
-    lang = L; LS.set("bg2_tab_" + token, lang); focusDim = null; hideBar(); hidePop();
+    lang = L; LS.set("bg2_tab_" + storageId(), lang); focusDim = null; hideBar(); hidePop();
     renderAll();
   }
 
   // Retain the last reading position for each tab and response.
   let activeView = null, viewTimer = null;
   let syncViews = false, pendingView = null, viewFlight = null, viewError = false, syncTimer;
-  const pendingViewKey = () => "bg2_view_pending_" + token;
+  const pendingViewKey = () => "bg2_view_pending_" + storageId();
   function restorePosition(view) {
     const valid = {};
     for (const {key} of LANGS) {
@@ -506,8 +523,8 @@
       if (v && Array.isArray(v.folds)) LS.set(viewKey(rid), v);
     }
     if (valid[view.tab]) {
-      LS.set("bg2_pos_" + token, valid);
-      LS.set("bg2_tab_" + token, view.tab);
+      LS.set("bg2_pos_" + storageId(), valid);
+      LS.set("bg2_tab_" + storageId(), view.tab);
     }
   }
   function scheduleSync() {
@@ -524,7 +541,7 @@
     if (!syncViews || !pendingView || viewFlight) return viewFlight;
     clearTimeout(syncTimer);
     const item = pendingView;
-    viewFlight = API.resume(token, item).then(result => {
+    viewFlight = API.resume(annotatorId, item).then(result => {
       if (!result?.ok) throw Error("Position not saved");
       viewError = false;
       if (pendingView === item) { pendingView = null; LS.del(pendingViewKey()); }
@@ -538,7 +555,7 @@
     });
     return viewFlight;
   }
-  function viewKey(rid) { return "bg2_view_" + token + ":" + rid; }
+  function viewKey(rid) { return "bg2_view_" + storageId() + ":" + rid; }
   function saveView() {
     clearTimeout(viewTimer);
     if (!activeView || !$("#mid")) return;
@@ -576,7 +593,7 @@
       }, {once:true});
     }
   }
-  function savePos() { const s = LS.get("bg2_pos_" + token, {}); s[lang] = cur[lang]; LS.set("bg2_pos_" + token, s); }
+  function savePos() { const s = LS.get("bg2_pos_" + storageId(), {}); s[lang] = cur[lang]; LS.set("bg2_pos_" + storageId(), s); }
 
   /* =================== left: problem =================== */
   function diagramURL(name) {
@@ -909,7 +926,7 @@
     renderAll();
   }
   function seenNow(rid) {
-    if (!rid || seen[rid]) return; seen[rid] = 1; LS.set("bg2_seen_" + token, Object.keys(seen));
+    if (!rid || seen[rid]) return; seen[rid] = 1; LS.set("bg2_seen_" + storageId(), Object.keys(seen));
   }
   function step(d) {
     const list = listFor(lang); const i = list.findIndex((x) => x.response_id === cur[lang]);
@@ -983,7 +1000,7 @@
         With text selected, <kbd>V</kbd>/<kbd>K</kbd>/<kbd>R</kbd>/<kbd>L</kbd> highlights it in that dimension.
         <kbd>Enter</kbd> = next, <kbd>[</kbd> = previous, <kbd>Ctrl/⌘+S</kbd> = save. Clicking the same score again clears it.</p>
       <p><b>Saving &amp; continuing later:</b> every change is saved automatically${DEMO ? " in this browser" : " to the server"} (green "✓ All saved" at the top).
-        You can also press <b>💾 Save progress</b> at any time. To continue later, come back and ${DEMO ? "enter the <b>same name</b>" : "use the <b>same code or link</b>"} —
+        You can also press <b>💾 Save progress</b> at any time. To continue later, come back and enter the <b>same annotator ID</b> —
         you will return to the response you were on. ${DEMO ? "To move your work to another computer or browser, use ☰ Menu → <b>Download progress file</b>, then <b>Load progress file</b> there." : "If the internet drops, your work waits in the browser and is sent automatically later."}
         A notice appears at the top when new model responses are added.</p>`);
   }
@@ -1066,12 +1083,12 @@
       if (d.position) Object.entries(d.position).forEach(([L, rid]) => {
         if (respById[rid]?.lang === L) cur[L] = rid;
       });
-      LS.set("bg2_pos_" + token, cur);
+      LS.set("bg2_pos_" + storageId(), cur);
       if (d.views) for (const [rid, view] of Object.entries(d.views)) {
         if (respById[rid] && view && typeof view === "object" && Array.isArray(view.folds)) LS.set(viewKey(rid), view);
       }
       if (d.tab && listFor(d.tab).length) lang = d.tab;
-      LS.set("bg2_tab_" + token, lang); renderAll(); if (!await saveNow()) return;
+      LS.set("bg2_tab_" + storageId(), lang); renderAll(); if (!await saveNow()) return;
       toast(`✓ Loaded ${newer.length} of ${d.annotations.length} responses from the file.`);
     };
     inp.click();

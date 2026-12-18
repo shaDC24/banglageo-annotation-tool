@@ -7,10 +7,8 @@
 -- Security model
 --   * Every table has Row Level Security ON and NO policy for anon, so the
 --     public (anon) key cannot read or write any table directly.
---   * The website only calls the functions below. Each one checks the
---     annotator's secret token (or the admin token) first.
---   * Annotators can only write THEIR OWN rows; nobody can delete anything
---     through the website. Every save is also copied to annotation_history.
+--   * Annotation RPCs accept an active ID. Anyone who knows or guesses an
+--     ID can read and change that ID's work. Admin RPCs require a secret.
 --   * Data upload (push_responses.py) uses the service_role key, which
 --     never goes into the website.
 -- =====================================================================
@@ -53,7 +51,6 @@ alter table public.responses drop column if exists batch;
 create table if not exists public.annotators (
     annotator_id  text primary key,           -- e.g. "A1"
     name          text,
-    token         text not null unique default encode(gen_random_bytes(16), 'hex'),
     active        boolean not null default true,
     created_at    timestamptz not null default now()
 );
@@ -106,13 +103,15 @@ revoke all on public.problems, public.responses, public.annotators, public.admin
 -- Functions the website calls
 -- =====================================================================
 
--- internal: token -> annotator_id (or error)
+-- Preserve the existing PostgREST parameter name for compatibility.
+-- IDs are case-sensitive and do not prove identity.
 create or replace function public._annotator(p_token text)
 returns text language plpgsql stable security definer set search_path = public as $$
 declare v text;
 begin
-    select annotator_id into v from annotators where token = p_token and active;
-    if v is null then raise exception 'invalid_token' using errcode = '28000'; end if;
+    select a.annotator_id into v from public.annotators a
+    where a.active and a.annotator_id = nullif(btrim(p_token), '');
+    if v is null then raise exception 'invalid_annotator_id' using errcode = '28000'; end if;
     return v;
 end $$;
 
