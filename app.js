@@ -455,7 +455,7 @@
   }
   function showNewBanner(diff) {
     const b = $("#newBanner"); if (!b) return;
-    b.innerHTML = `🆕 New model responses were added${diff > 0 ? ` (${diff})` : ""}. All your work stays saved.
+    b.innerHTML = `The response set has changed${diff > 0 ? ` (${diff})` : ""}. Previous ratings are preserved. Reload to see the active problems.
       <button class="btn small primary" id="reloadData">Load now</button>`;
     b.classList.remove("hidden"); $(".layout").classList.add("with-banner");
     $("#reloadData").onclick = async () => { commitTime(); if (await saveNow(false)) await loadAll(false); };

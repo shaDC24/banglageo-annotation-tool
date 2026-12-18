@@ -67,7 +67,9 @@ def main():
 
     rows = []
     for n in anns:
-        r = resps.get(n["response_id"], {})
+        r = resps.get(n["response_id"])
+        if not r or not r["active"]:
+            continue
         p = probs.get(r.get("uid"), {})
         row = {"annotator_id": n["annotator_id"], "lang": r.get("lang"),
                "uid": r.get("uid"), "topic": p.get("topic"), "model": r.get("model"),

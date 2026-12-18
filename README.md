@@ -7,7 +7,7 @@ Bangla and English reasoning are in **separate tabs**.
 
 ## Current annotation set and setup
 
-The local preview uses 20 questions and 12 model labels per language. The 480 responses include Gemini 3.1 Flash Lite in both languages. Gemini 3.8 Flash is a separate model. The two historical LLaVA runs used different checkpoints, so exclude that pair from same-model language comparisons until rerun.
+The local preview uses 20 questions and 12 model labels per language. A complete bundle has 480 responses including Gemini 3.1 Flash Lite in both languages. Check the current files with the validation command below. Gemini 3.8 Flash is a separate model. The two historical LLaVA runs used different checkpoints, so exclude that pair from same-model language comparisons until rerun.
 
 From the site root, check the exact preview bundle offline with Python 3.8 or later.
 
@@ -22,6 +22,24 @@ python tools/push_responses.py --site-bundle --upload
 ```
 
 Use a fresh project or verify that existing question and response IDs match before uploading. Older deployments with hashed IDs need a separate migration to retain links to existing ratings. The site uses numeric question IDs and joins the supplied raw exports by normalized question and diagram filename.
+
+## Replace one VisGeo question
+
+Run commands in the annotation site root. The default preview works offline and changes nothing. Use Python 3.8+ and the standard library. For a different checkout layout add `--project "path/to/Thesis-Geometry"`.
+
+1. For an existing Supabase site, run `supabase/replace_problem.sql` once in the SQL Editor. New installations already include the migration in `supabase/schema.sql`. This creates an RPC for the uploader's service role and updates admin counts and exports to ignore archived items.
+2. Ask annotators to sync and pause while replacing the item. Confirm that you have the correct old and new **main dataset IDs**. The script reads `DATASET/final_merged_full_dataset.csv` and `DATASET/diagrams`. It checks `CODE_BASE/human_evaluation` and `CODE_BASE/model_raw_output`, plus any additional `--raw-dir` folders. Supply files named `<model>_visual_problem_raw*.csv` with the site's exact model labels. Use the `diagram` and `diagram_bangla_reasoning` prompts. The join uses question text and diagram filename because old source IDs can differ. Gold answers and any options must agree.
+3. Preview with the following example. Substitute the IDs and folder as needed. If 127 has already replaced 167 in the local bundle, the tool keeps the matching rows already selected for that item and fills its missing model/language pairs. Check extraction warnings. Empty, failed, conflicting or missing output blocks the change.
+
+```powershell
+python tools/replace_problem.py --old-id 167 --new-id 127 --raw-dir "$HOME\Downloads"
+```
+
+4. Once all 24 responses match, append `--apply` to that command. The same project URL and hidden service key prompt as the upload script are used. Verify the project before entering the key. The script compares the other 19 slots with the server and backs up the local bundle, selection, diagrams for the changed slot, active server rows, annotations and history in `~/.banglageo/replacements/`. Keep backups private. Old ratings and files are retained. A previously archived destination cannot be reused. The Python export's score tables use active rows only. Its history JSON retains archived saves.
+5. The image uploads first without overwriting different bytes. The database switches the active responses in one transaction. Storage, database and local files are separate systems. A failed transaction can leave an unused image. After the switch the tool checks the live active rows and downloaded diagram before installing local files. If interrupted after the server commits, run `python tools/replace_problem.py --resume "<backup folder>"` to complete the local install. This checks the server and does not write to it.
+6. Review the local changes and commit the new diagram, `demo/demo_data.json` and `problems_selected.txt`. Refresh open sites after sync. Do not run a second full upload. No model inference or Git push is performed by this script.
+
+Use `python tools/test_replace_problem.py` for offline regression tests.
 
 ## Annotator ID login
 
