@@ -41,12 +41,13 @@ create table if not exists public.responses (
     output            text not null,
     predicted_answer  text,
     text_hash         text not null,          -- md5(output); changes if a response is re-run
-    batch             int  not null default 1,
     active            boolean not null default true,
     created_at        timestamptz not null default now(),
     updated_at        timestamptz not null default now()
 );
 create index if not exists responses_uid_lang on public.responses(uid, lang);
+-- older versions had an upload "batch" label; it is no longer used
+alter table public.responses drop column if exists batch;
 
 -- ---------- annotators -------------------------------------------------
 create table if not exists public.annotators (
@@ -138,7 +139,7 @@ begin
                         'response_id', x.response_id, 'uid', x.uid, 'lang', x.lang, 'model', x.model,
                         'ord', x.ord, 'label', chr(64 + x.ord::int),
                         'output', x.output, 'predicted_answer', x.predicted_answer,
-                        'text_hash', x.text_hash, 'batch', x.batch))
+                        'text_hash', x.text_hash))
                      from (select r.*, row_number() over (
                                partition by r.uid, r.lang
                                order by md5(a || '|' || r.response_id)) as ord
@@ -205,10 +206,6 @@ begin
     return jsonb_build_object(
         'totals', (select coalesce(jsonb_object_agg(lang, n), '{}'::jsonb)
                    from (select lang, count(*) n from responses where active group by lang) t),
-        'batches', (select coalesce(jsonb_agg(jsonb_build_object('batch', batch, 'lang', lang, 'n', n,
-                                     'models', models) order by batch, lang), '[]'::jsonb)
-                    from (select batch, lang, count(*) n, array_agg(distinct model) models
-                          from responses where active group by batch, lang) t),
         'annotators', (select coalesce(jsonb_agg(jsonb_build_object(
                           'id', an.annotator_id, 'name', an.name,
                           'bn', (select count(*) from annotations n join responses r using (response_id)
@@ -235,7 +232,7 @@ begin
     if not _is_admin(p_admin) then raise exception 'not_admin' using errcode = '28000'; end if;
     return coalesce((select jsonb_agg(jsonb_build_object(
             'annotator_id', n.annotator_id, 'response_id', n.response_id,
-            'uid', r.uid, 'lang', r.lang, 'model', r.model, 'batch', r.batch,
+            'uid', r.uid, 'lang', r.lang, 'model', r.model,
             'topic', p.topic, 'problem', p.problem, 'gold_answer', p.gold_answer,
             'predicted_answer', r.predicted_answer, 'output', r.output,
             'visual', n.visual, 'knowledge', n.knowledge, 'reasoning', n.reasoning,

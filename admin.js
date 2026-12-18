@@ -64,9 +64,6 @@
     });
     html += `</table>`;
 
-    html += `<h3>Batches</h3><table class="g"><tr><th>Batch</th><th>Lang</th><th>Responses</th><th>Models</th></tr>` +
-      (prog.batches || []).map((b) => `<tr><td>${b.batch}</td><td>${b.lang}</td><td>${b.n}</td><td style="font-size:12px">${esc((b.models || []).join(", "))}</td></tr>`).join("") + `</table>`;
-
     html += `<h3>Agreement (Krippendorff's α, ordinal; only responses scored by ≥2 annotators)</h3>
       <table class="g"><tr><th>Lang</th><th>Units</th>${DIMS.map((d) => `<th>${esc(d.label)}</th>`).join("")}<th>Exact agreement</th></tr>`;
     ["bn", "en"].forEach((L) => {
@@ -93,7 +90,7 @@
   }
 
   function csv() {
-    const cols = ["annotator_id", "lang", "batch", "uid", "topic", "model", "response_id", ...DIMS.map((d) => d.key), "flag", "unsure", "comment",
+    const cols = ["annotator_id", "lang", "uid", "topic", "model", "response_id", ...DIMS.map((d) => d.key), "flag", "unsure", "comment",
       ...DIMS.map((d) => d.key + "_evidence"), "highlights", "seconds", "text_changed", "gold_answer", "predicted_answer", "updated_at"];
     const q = (v) => { if (v == null) return ""; if (typeof v === "object") v = JSON.stringify(v); v = String(v); return /[",\n\r]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
     const lines = [cols.join(",")];

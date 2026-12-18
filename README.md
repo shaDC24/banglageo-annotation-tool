@@ -14,7 +14,7 @@ Bangla and English reasoning are in **separate tabs**.
 | `config.js` | **The only file to edit**: Supabase URL and anon key |
 | `supabase/schema.sql` | Run once in the new Supabase project |
 | `tools/pick_problems.py` | Picks the problems (already done: `problems_selected.txt`, 20 problems) |
-| `tools/push_responses.py` | Uploads model responses to the database (batch 1, batch 2, …) |
+| `tools/push_responses.py` | Uploads model responses to the database (run again to add new models) |
 | `tools/make_annotators.py` | Creates a private link for each annotator, plus an admin token |
 | `tools/export.py` | Backup: all annotations, history, agreement, and per-model mean scores |
 | `demo/` | Data for the offline preview (not needed in a deployment) |
@@ -51,7 +51,7 @@ run models (lab GPU)  ->  raw CSVs (human_evaluation/, model_raw_output/)
 |---|---|---|
 | Create the Supabase project, run `supabase/schema.sql`, put the URL + anon key in `config.js` | one person (owner of the Supabase account) | once |
 | Deploy the website (GitHub Pages: pushing this repo is enough) | one person | whenever the code changes |
-| Upload model responses (`push_responses.py`) | whoever ran the model | every new batch |
+| Upload model responses (`push_responses.py`) | whoever ran the model | whenever a model is added or re-run |
 | Create annotator links (`make_annotators.py`) | one person | once, and again for new people |
 | Watch progress, take backups (`admin.html`, `export.py`) | anyone with the admin token | daily |
 
@@ -71,8 +71,8 @@ $env:SUPABASE_URL = "https://xxxx.supabase.co"
 $env:SUPABASE_SERVICE_KEY = "<service_role key>"
 $T = "D:\Level-4Term-1\Thesis_works_geometry\Thesis-wrokshop\annotation_site\tools"
 $S = "D:\Level-4Term-1\Thesis_works_geometry\Thesis-wrokshop\annotation_site\problems_selected.txt"
-python $T\push_responses.py --lang bn --batch 1 --problems $S --data-dir data --files "human_evaluation/*_visual_problem_raw.csv" --prompt diagram_bangla_reasoning
-python $T\push_responses.py --lang en --batch 1 --problems $S --data-dir data --files "model_raw_output/*_visual_problem_raw.csv" --prompt diagram
+python $T\push_responses.py --lang bn --problems $S --data-dir data --files "human_evaluation/*_visual_problem_raw.csv" --prompt diagram_bangla_reasoning
+python $T\push_responses.py --lang en --problems $S --data-dir data --files "model_raw_output/*_visual_problem_raw.csv" --prompt diagram
 ```
 
 **The same on Linux (lab):**
@@ -82,7 +82,7 @@ cd ~/Documents/ship/ship
 export SUPABASE_URL="https://xxxx.supabase.co"
 export SUPABASE_SERVICE_KEY="<service_role key>"
 T=~/annotation_site/tools; S=~/annotation_site/problems_selected.txt     # wherever you cloned this repo
-python3 $T/push_responses.py --lang bn --batch 1 --problems $S --data-dir data --files "human_evaluation/*_visual_problem_raw.csv" --prompt diagram_bangla_reasoning
+python3 $T/push_responses.py --lang bn --problems $S --data-dir data --files "human_evaluation/*_visual_problem_raw.csv" --prompt diagram_bangla_reasoning
 ```
 
 > To check before uploading, add `--demo check/test.json` at the end. It sends nothing to the database: it writes a preview file into a `check/` folder and prints how many problems, responses and models it found.
@@ -124,12 +124,12 @@ export SUPABASE_SERVICE_KEY="<service_role key>"
 T=<path to this folder>/tools
 S=<path to this folder>/problems_selected.txt
 
-# Bangla reasoning (diagram_bangla_reasoning), batch 1
-python3 $T/push_responses.py --lang bn --batch 1 --problems $S --data-dir data \
+# Bangla reasoning (diagram_bangla_reasoning)
+python3 $T/push_responses.py --lang bn --problems $S --data-dir data \
     --files "human_evaluation/*_visual_problem_raw.csv" --prompt diagram_bangla_reasoning
 
-# English reasoning (CoT-EN, image + question), batch 1
-python3 $T/push_responses.py --lang en --batch 1 --problems $S --data-dir data \
+# English reasoning (CoT-EN, image + question)
+python3 $T/push_responses.py --lang en --problems $S --data-dir data \
     --files "model_raw_output/*_visual_problem_raw.csv" --prompt diagram
 ```
 On Windows PowerShell, use `$env:SUPABASE_URL="..."` instead of `export`.
@@ -148,7 +148,7 @@ To see the links again later, run `--list`.
 ## Adding new models later (without stopping anyone)
 
 ```bash
-python3 $T/push_responses.py --lang bn --batch 2 --problems $S --data-dir data \
+python3 $T/push_responses.py --lang bn --problems $S --data-dir data \
     --files "human_evaluation/*_visual_problem_raw.csv" --prompt diagram_bangla_reasoning \
     --models deepseek_vl2 kimi_vl_a3b_instruct
 ```
@@ -166,12 +166,12 @@ Running the same command again is safe: unchanged responses are skipped, and cha
 cd <this folder>
 python3 -m http.server 8000
 ```
-Open <http://localhost:8000> in a browser and enter any name. The demo data is your real 20 problems: Bangla with 10 models (Kimi is batch 2), English with 8 models. Everything saves in that browser only.
+Open <http://localhost:8000> in a browser and enter any name. The demo data is your real 20 problems with Bangla and English model responses (`demo/demo_data.json`). Everything saves in that browser only.
 (Double-clicking `index.html` won't work, because the browser blocks loading the data file. You need the server above.)
 
 ## Current data notes
 - 20 problems (`problems_selected.txt`), stratified by topic. Coordinate geometry has only 2 problems that have both Bangla and English responses. To change the problems, edit this file before uploading.
-- **English reasoning has 8 models.** The LLaVA `visual_problem` file is empty, and Kimi's English (`diagram`) run hasn't been done yet. Upload those as a later batch when they're ready.
+- **English reasoning has 8 models.** The LLaVA `visual_problem` file is empty, and Kimi's English (`diagram`) run hasn't been done yet. Upload them with `push_responses.py` when they're ready.
 - Thinking models (GLM, Phi-4) include their `<think>…</think>` part in the output, as in the old tool.
 
 ## Changing the rubric

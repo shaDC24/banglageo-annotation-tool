@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Upload one batch of model responses (and their problems + diagrams).
+"""Upload model responses (and their problems + diagrams).
 
 Run it again at ANY time, even while annotators are working:
   * new responses are added, and annotators see them after a refresh banner;
@@ -10,18 +10,18 @@ Nothing is ever deleted.
 
 Examples (run from the experiment folder that has human_evaluation/, data/):
 
-  # Bangla reasoning, 10 models, batch 1
-  python3 tools/push_responses.py --lang bn --batch 1 \
+  # Bangla reasoning, 10 models
+  python3 tools/push_responses.py --lang bn \
       --files "human_evaluation/*_visual_problem_raw.csv" --prompt diagram_bangla_reasoning \
       --problems problems_selected.txt --data-dir data
 
   # English reasoning (CoT-EN, image + question)
-  python3 tools/push_responses.py --lang en --batch 1 \
+  python3 tools/push_responses.py --lang en \
       --files "model_raw_output/*_visual_problem_raw.csv" --prompt diagram \
       --problems problems_selected.txt --data-dir data
 
   # later: two new models only
-  python3 tools/push_responses.py --lang bn --batch 2 --models deepseek_vl2 kimi_vl_a3b_instruct ...
+  python3 tools/push_responses.py --lang bn --models deepseek_vl2 kimi_vl_a3b_instruct ...
 
   # no Supabase yet: write a demo file for the offline preview instead
   python3 tools/push_responses.py ... --demo demo/demo_data.json
@@ -52,7 +52,6 @@ def main():
     ap.add_argument("--prompt", required=True, help="prompt_type to take from those files")
     ap.add_argument("--problems", required=True, help="problems_selected.txt (one uid per line)")
     ap.add_argument("--data-dir", default="data", help="folder that holds diagrams/ referenced by the CSVs")
-    ap.add_argument("--batch", type=int, default=1)
     ap.add_argument("--models", nargs="*", help="only these models")
     ap.add_argument("--exclude", nargs="*", default=sorted(DEFAULT_EXCLUDE))
     ap.add_argument("--demo", help="write/extend an offline demo JSON instead of uploading")
@@ -91,7 +90,7 @@ def main():
                 "response_id": f"{u}::{a.lang}::{m}", "uid": u, "lang": a.lang, "model": m,
                 "prompt_type": a.prompt, "output": out,
                 "predicted_answer": (r.get("predicted_answer") or "").strip(),
-                "text_hash": hashlib.md5(out.encode("utf-8")).hexdigest(), "batch": a.batch,
+                "text_hash": hashlib.md5(out.encode("utf-8")).hexdigest(),
             })
 
     missing = wanted - set(problems)

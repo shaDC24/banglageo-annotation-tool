@@ -55,7 +55,7 @@
         g.sort((a, b) => hash32(t + "|" + a.response_id) - hash32(t + "|" + b.response_id));
         g.forEach((r, i) => responses.push({ response_id: r.response_id, uid: r.uid, lang: r.lang, ord: i + 1,
           label: String.fromCharCode(65 + i), output: r.output, predicted_answer: r.predicted_answer,
-          text_hash: r.text_hash, batch: r.batch, model: r.model }));
+          text_hash: r.text_hash, model: r.model }));
       });
       const ann = LS.get("bg2demo_ann_" + t, {});
       return { annotator: { id: t, name: t }, problems: d.problems, responses, annotations: Object.values(ann),
