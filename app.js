@@ -54,7 +54,7 @@
       Object.values(groups).forEach((g) => {
         g.sort((a, b) => hash32(t + "|" + a.response_id) - hash32(t + "|" + b.response_id));
         g.forEach((r, i) => responses.push({ response_id: r.response_id, uid: r.uid, lang: r.lang, ord: i + 1,
-          label: String.fromCharCode(65 + i), output: r.output, predicted_answer: r.predicted_answer,
+          label: String.fromCharCode(65 + i), output: r.output,
           text_hash: r.text_hash, model: r.model }));
       });
       const ann = LS.get("bg2demo_ann_" + t, {});
@@ -353,7 +353,7 @@
     $("#left").innerHTML = `
       <div class="card">
         <div class="kicker">Problem ${pIdx + 1}/${problems.length}<span class="tag">${esc(p.topic || "")}</span>${p.class_level ? `<span class="tag">${esc(p.class_level)}</span>` : ""}</div>
-        <div class="problem-text bn">${esc(p.problem)}</div>
+        <div class="problem-text bn" lang="bn">${esc(p.problem)}</div>
         ${p.options ? `<div class="opts bn">${esc(p.options)}</div>` : ""}
         ${img ? `<div class="diagram" id="diag" title="Click to enlarge"><img src="${img}" alt="diagram" onerror="this.parentNode.style.display='none'"></div>` : ""}
         <div class="gold"><b>Gold answer</b><span class="bn">${esc(p.gold_answer || "—")}</span></div>
@@ -392,11 +392,9 @@
       <div class="card">
         <div class="resp-head">
           <h2>Response ${esc(r.label)}</h2>
-          ${showModel(r) ? `<span class="tag model-tag" title="Model">🤖 ${esc(r.model)}</span>` : ""}
+          ${showModel(r) ? `<span class="tag model-tag" title="Model">Model · ${esc(r.model)}</span>` : ""}
           <span class="tag">${esc((LANGS.find((L) => L.key === lang) || {}).label || lang)}</span>
           ${!seen[r.response_id] ? '<span class="tag" style="background:#ecfdf5;color:#059669">new</span>' : ""}
-          <span class="spacer"></span>
-          <span class="pred">Model's answer: <b class="bn">${esc(r.predicted_answer || "—")}</b></span>
         </div>
         ${changed ? `<div class="banner warn" style="margin:10px 0 0">⚠ This response's text changed after you annotated it (the model was re-run).
           Please re-check your highlights and scores.<button class="btn small" id="ackChanged">✓ I've checked</button></div>` : ""}
@@ -452,6 +450,13 @@
     const hls = R.highlights.filter((h) => !h.lost);
     const folds = foldRanges(raw);
     const cuts = new Set([0, n]);
+    // Keep delimiter text in the DOM so Range offsets still match saved highlights.
+    const delimiters = new Set();
+    for (const match of raw.matchAll(/\\[\[\]]/g)) {
+      const start = match.index;
+      cuts.add(start); cuts.add(start + 2);
+      delimiters.add(start); delimiters.add(start + 1);
+    }
     hls.forEach((h) => { cuts.add(Math.max(0, Math.min(n, h.start))); cuts.add(Math.max(0, Math.min(n, h.end))); });
     folds.forEach((f) => { cuts.add(f.s); cuts.add(f.e); });
     const pts = [...cuts].sort((a, b) => a - b);
@@ -468,7 +473,11 @@
         inFold = f;
       }
       const covering = R.highlights.map((h, idx) => ({ h, idx })).filter((x) => !x.h.lost && x.h.start <= a && x.h.end >= b);
-      const seg = esc(raw.slice(a, b));
+      const seg = esc(raw.slice(a, b)).replace(/\r/g, "&#13;");
+      if (delimiters.has(a)) {
+        html += `<span hidden>${seg}</span>`;
+        continue;
+      }
       if (covering.length) {
         const top = DIM[covering[covering.length - 1].h.dim];
         const title = covering.map((x) => DIM[x.h.dim].label).join(" + ");

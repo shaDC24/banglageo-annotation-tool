@@ -80,7 +80,7 @@ button{font:inherit;cursor:pointer}
 /* ---------- solution ---------- */
 .resp-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .resp-head h2{margin:0;font-size:17px}
-.pred{font-size:13.5px;color:var(--ink2)}
+.problem-text,.opts,.gold,.model-tag{overflow-wrap:anywhere}
 .sol{white-space:pre-wrap;word-wrap:break-word;line-height:1.95;font-size:15px;margin-top:10px;padding-top:10px;border-top:1px solid var(--border);
   user-select:text;-webkit-user-select:text}
 .sol mark{color:inherit;border-radius:3px;cursor:pointer;padding:1px 0}
@@ -154,7 +154,7 @@ textarea{width:100%;min-height:64px;border:1px solid var(--border2);border-radiu
 }
 
 /* model name tag above each response */
-.tag.model-tag{background:#eef2ff;color:#4338ca;font-weight:600}
+.tag.model-tag{background:#eef2ff;color:#3730a3;font-size:13px;font-weight:600;padding:4px 10px}
 /* save confirmation toast */
 .toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:100;max-width:560px;
   padding:10px 16px;border-radius:10px;font-size:14px;color:#fff;background:#059669;box-shadow:0 6px 24px rgba(0,0,0,.18)}
