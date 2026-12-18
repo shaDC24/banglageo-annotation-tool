@@ -160,3 +160,16 @@ textarea{width:100%;min-height:64px;border:1px solid var(--border2);border-radiu
   padding:10px 16px;border-radius:10px;font-size:14px;color:#fff;background:#059669;box-shadow:0 6px 24px rgba(0,0,0,.18)}
 .toast.err{background:#b45309}
 .toast.hidden{display:none}
+
+
+/* Annotation editing and saved revisions */
+.edit-actions{display:flex;gap:6px;flex-wrap:wrap;margin-top:12px}
+.edit-actions .btn:disabled{cursor:default;opacity:.5;background:var(--panel2)}
+.edit-actions #versions{margin-left:auto;color:var(--accent)}
+.version{padding:14px 0;border-top:1px solid var(--border);display:flex;align-items:flex-start;gap:12px}
+.version>div{flex:1;min-width:0;overflow-wrap:anywhere}
+.version p{margin:4px 0;white-space:pre-wrap;color:var(--ink2)}
+.version summary{cursor:pointer;color:var(--accent)}
+.pill.err{white-space:normal}
+@media(max-width:1280px){.top{flex-wrap:wrap;gap:7px}.brand{font-size:14px}.tab{padding:5px 8px}}
+@media(max-width:620px){.tabs{width:100%}.tab{flex:1;font-size:12px;justify-content:center}.pill{font-size:11px}.top{padding:6px 10px}.brand small{display:inline;margin-left:6px}.version{flex-wrap:wrap}}

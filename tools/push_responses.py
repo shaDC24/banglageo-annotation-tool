@@ -34,6 +34,8 @@ import json
 import os
 import shutil
 import sys
+import unicodedata
+from pathlib import Path
 
 csv.field_size_limit(10 ** 9)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -45,7 +47,48 @@ def model_of(path):
     return os.path.basename(path).split("_visual_problem_raw")[0].split("_raw")[0]
 
 
+def check_site(apply=False):
+    """Validate the exact site bundle before an optional database upload."""
+    root = Path(__file__).resolve().parent.parent
+    bundle = root / "demo"
+    with (bundle / "demo_data.json").open(encoding="utf-8") as fh:
+        data = json.load(fh)
+    questions = {p["uid"]: p for p in data["problems"]}
+    rows = data["responses"]
+    selected = (root / "problems_selected.txt").read_text(encoding="utf-8").splitlines()
+    if not questions or list(questions) != selected or len(questions) != len(data["problems"]):
+        raise ValueError("Question order or IDs differ from problems_selected.txt")
+    images = {}
+    for p in questions.values():
+        image = p["diagram"]
+        if not image or Path(image).name != image or not (bundle / "diagrams" / image).is_file():
+            raise ValueError(f"Missing diagram for {p['uid']}")
+        images[image] = str(bundle / "diagrams" / image)
+    prompts = {"bn": "diagram_bangla_reasoning", "en": "diagram"}
+    seen = set()
+    for row in rows:
+        uid, lang, model = row["uid"], row["lang"], row["model"]
+        rid = f"{uid}::{lang}::{model}"
+        body = row["output"]
+        if (uid not in questions or not model or lang not in prompts or row["prompt_type"] != prompts[lang]
+                or rid in seen or row["response_id"] != rid or not body.strip()
+                or hashlib.md5(body.encode("utf-8")).hexdigest() != row["text_hash"]):
+            raise ValueError(f"Invalid response {rid}")
+        seen.add(rid)
+    models = {r["model"] for r in rows}
+    if not rows or len(rows) != len(questions) * len(models) * len(prompts):
+        raise ValueError("Some models are missing a response for a problem or language")
+    print(f"Verified {len(questions)} problems, {len(images)} diagrams, {len(models)} model labels, {len(rows)} responses")
+    if apply:
+        upload(questions, rows, images)
+
+
 def main():
+    if sys.argv[1:2] == ["--site-bundle"]:
+        if sys.argv[2:] not in ([], ["--upload"]):
+            raise SystemExit("Use --site-bundle to validate, or --site-bundle --upload to publish.")
+        check_site(apply=bool(sys.argv[2:]))
+        return
     ap = argparse.ArgumentParser()
     ap.add_argument("--lang", required=True, choices=["bn", "en"])
     ap.add_argument("--files", required=True, help="glob of raw output CSVs (one file per model)")
@@ -59,6 +102,19 @@ def main():
 
     order = [l.strip() for l in open(a.problems, encoding="utf-8") if l.strip()]
     wanted = set(order)
+    # The shipped list uses dataset IDs. Older CSV exports use different
+    # source IDs and hashes, so use the actual question and diagram for joins.
+    canonical = {}
+    def identity(row):
+        text = unicodedata.normalize("NFC", "".join((row.get("problem") or "").split()))
+        image = (row.get("diagram_image_path") or row.get("diagram") or "").replace(chr(92), "/")
+        return text, image.rsplit("/", 1)[-1]
+    if order and all(uid.isdecimal() for uid in order):
+        path = Path(a.problems).resolve().parent / "demo" / "demo_data.json"
+        with path.open(encoding="utf-8") as fh:
+            canonical = {identity(q): q for q in json.load(fh)["problems"] if q["uid"] in wanted}
+        if len(canonical) != len(order):
+            ap.error("The numeric selection must match unique problems in demo/demo_data.json")
 
     problems, responses, skipped = {}, [], []
     for f in sorted(glob.glob(a.files)):
@@ -69,12 +125,14 @@ def main():
             continue
         with open(f, encoding="utf-8-sig") as fh:
             rows = [r for r in csv.DictReader(fh)
-                    if r.get("prompt_type") == a.prompt and r.get("uid") in wanted]
+                    if r.get("prompt_type") == a.prompt and
+                    (identity(r) in canonical if canonical else r.get("uid") in wanted)]
         if not rows:
             skipped.append(m)
             continue
         for r in rows:
-            u = r["uid"]
+            ref = canonical.get(identity(r))
+            u = ref["uid"] if ref else r["uid"]
             problems.setdefault(u, {
                 "uid": u, "sort_order": order.index(u) + 1,
                 "topic": (r.get("topic") or "").strip(),
@@ -85,6 +143,8 @@ def main():
                 "gold_answer": (r.get("gold_answer") or "").strip(),
                 "_diagram_path": (r.get("diagram_image_path") or "").strip(),
             })
+            if ref:
+                problems[u].update(ref)
             out = r.get("model_raw_output") or ""
             responses.append({
                 "response_id": f"{u}::{a.lang}::{m}", "uid": u, "lang": a.lang, "model": m,
@@ -93,6 +153,8 @@ def main():
                 "text_hash": hashlib.md5(out.encode("utf-8")).hexdigest(),
             })
 
+    if len({r["response_id"] for r in responses}) != len(responses):
+        ap.error("Duplicate model response for a selected question. Check the input files.")
     missing = wanted - set(problems)
     print(f"[{a.lang}] models: {sorted({r['model'] for r in responses})}")
     print(f"[{a.lang}] problems: {len(problems)}/{len(order)}  responses: {len(responses)}")

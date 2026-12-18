@@ -121,7 +121,25 @@ returns boolean language sql stable security definer set search_path = public as
     select exists (select 1 from admins where token = p_token);
 $$;
 
--- everything one annotator needs: problems, blinded responses, own annotations
+-- Store only the last view in each tab, independently of annotations.
+alter table public.annotators add column if not exists resume_view jsonb;
+
+create or replace function public.save_resume_view(p_token text, p_view jsonb)
+returns jsonb language plpgsql volatile security definer set search_path = public as $$
+declare a text := _annotator(p_token);
+begin
+    if p_view is null or jsonb_typeof(p_view) <> 'object'
+       or coalesce(p_view->>'tab','') not in ('en','bn')
+       or octet_length(p_view::text) > 65536 then
+        raise exception 'bad_view';
+    end if;
+    update public.annotators set resume_view = p_view where annotator_id = a;
+    return jsonb_build_object('ok', true);
+end $$;
+revoke all on function public.save_resume_view(text,jsonb) from public;
+grant execute on function public.save_resume_view(text,jsonb) to anon, authenticated;
+
+-- everything one annotator needs: problems, responses, own annotations and position
 create or replace function public.get_workload(p_token text)
 returns jsonb language plpgsql stable security definer set search_path = public as $$
 declare a text := _annotator(p_token);
@@ -129,6 +147,7 @@ begin
     return jsonb_build_object(
         'annotator', (select jsonb_build_object('id', annotator_id, 'name', name)
                       from annotators where annotator_id = a),
+        'resume_view', (select resume_view from annotators where annotator_id = a),
         'problems', coalesce((select jsonb_agg(to_jsonb(p) - 'created_at' order by p.sort_order, p.uid)
                      from problems p
                      where exists (select 1 from responses r where r.uid = p.uid and r.active)), '[]'::jsonb),
@@ -244,6 +263,22 @@ begin
         join responses r using (response_id)
         join problems p on p.uid = r.uid), '[]'::jsonb);
 end $$;
+
+-- The caller can only read their own previous versions on this response.
+create index if not exists annotation_history_recent
+  on public.annotation_history (annotator_id, response_id, id desc);
+
+create or replace function public.my_annotation_history(p_token text, p_response_id text)
+returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare a text := _annotator(p_token);
+begin
+    return (select coalesce(jsonb_agg(v.snapshot - 'annotator_id' order by v.id desc), '[]'::jsonb)
+        from (select h.snapshot, h.id from public.annotation_history h
+              where h.annotator_id = a and h.response_id = p_response_id
+              order by h.id desc limit 40) v);
+end $$;
+revoke all on function public.my_annotation_history(text,text) from public;
+grant execute on function public.my_annotation_history(text,text) to anon, authenticated;
 
 -- only the functions are callable from the website
 revoke all on function public._annotator(text), public._is_admin(text) from public, anon, authenticated;

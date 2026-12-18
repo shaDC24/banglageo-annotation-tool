@@ -5,6 +5,33 @@
 Human evaluators score model reasoning on 4 dimensions (Visual, Knowledge, Reasoning, Language). Each dimension gets **2 / 1 / 0**, and the evaluator highlights the parts that contain errors.
 Bangla and English reasoning are in **separate tabs**.
 
+## Current annotation set and setup
+
+The local preview uses 20 questions and 12 model labels per language. The 480 responses include Gemini 3.1 Flash Lite in both languages. Gemini 3.8 Flash is a separate model. The two historical LLaVA runs used different checkpoints, so exclude that pair from same-model language comparisons until rerun.
+
+From the site root, check the exact preview bundle offline with Python 3.8 or later.
+
+```sh
+python tools/push_responses.py --site-bundle
+```
+
+For a Supabase deployment, apply the updated `supabase/schema.sql` in the target project, set the public connection values in `config.js`, and prepare `SUPABASE_URL` and `SUPABASE_SERVICE_KEY` in the uploader's environment. Only run the following command when ready to publish. It upserts the checked preview questions, responses and images, without deleting any other rows. Use it instead of the raw CSV examples to reproduce these exact model labels.
+
+```sh
+python tools/push_responses.py --site-bundle --upload
+```
+
+Use a fresh project or verify that existing question and response IDs match before uploading. Older deployments with hashed IDs need a separate migration to retain links to existing ratings. The site uses numeric question IDs and joins the supplied raw exports by normalized question and diagram filename.
+
+## Saving, editing and returning
+
+- The demo remembers the same name in the same browser profile and site address. In demo mode anyone with access to that browser and name can reopen the work. Keep a JSON backup before clearing browser data or changing devices.
+- Return to the last response and scroll position in each language. With the updated Supabase schema, the same access code also restores the latest synced view on another device. Wait for sync before switching devices. Avoid editing the same response in two places at once.
+- Use Undo and Redo for the current response during the session. Keyboard shortcuts are Ctrl or Command + Z and Ctrl or Command + Shift + Z. The comment box keeps native text editing shortcuts.
+- Version history restores scores, comments, highlights and review flags. Restoration is itself an editable change. The demo retains up to 12 earlier saved versions per response. The server view reads the last 40 saves and groups consecutive identical annotations.
+- Save progress also retries pending edits. If local storage fails, keep the page open and use Menu → Download progress file before freeing space. JSON includes partial work, flags, highlights and reading positions. It does not contain undo stacks or earlier saved versions.
+- Cloud annotations and demo annotations are separate. Transfer a matching demo backup using Menu → Load progress file when needed.
+
 ## Folder contents
 
 | File | Purpose |
@@ -170,9 +197,8 @@ Open <http://localhost:8000> in a browser and enter any name. The demo data is y
 (Double-clicking `index.html` won't work, because the browser blocks loading the data file. You need the server above.)
 
 ## Current data notes
-- 20 problems (`problems_selected.txt`), stratified by topic. Coordinate geometry has only 2 problems that have both Bangla and English responses. To change the problems, edit this file before uploading.
-- **English reasoning has 8 models.** The LLaVA `visual_problem` file is empty, and Kimi's English (`diagram`) run hasn't been done yet. Upload them with `push_responses.py` when they're ready.
-- Thinking models (GLM, Phi-4) include their `<think>…</think>` part in the output, as in the old tool.
+
+The preview uses `demo/demo_data.json`. Its question order must match `problems_selected.txt`. The two CSV prompt names are `diagram` for English and `diagram_bangla_reasoning` for Bangla. Review the original model output when judging a response. The separate predicted answer is hidden.
 
 ## Changing the rubric
 Edit `DIMENSIONS` in `config.js`. Changing the 4 `key`s needs the database columns changed too, so change only the wording and colours.

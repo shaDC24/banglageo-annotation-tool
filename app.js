@@ -15,10 +15,17 @@
   const $ = (s, r = document) => r.querySelector(s);
   const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
     ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  // A failed browser write must never appear as a successful local save.
+  const storageErrors = new Set();
+  function storageFailed(key) {
+    storageErrors.add(key);
+    setPill();
+    return false;
+  }
   const LS = {
-    get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
-    set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} },
-    del(k) { try { localStorage.removeItem(k); } catch (e) {} },
+    get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch (e) { storageFailed(k); return d; } },
+    set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); storageErrors.delete(k); return true; } catch (e) { return storageFailed(k); } },
+    del(k) { try { localStorage.removeItem(k); storageErrors.delete(k); return true; } catch (e) { return storageFailed(k); } },
   };
 
   /* =================== backend =================== */
@@ -39,6 +46,8 @@
     },
     workload(t) { return this.rpc("get_workload", { p_token: t }); },
     stamp(t) { return this.rpc("workload_stamp", { p_token: t }); },
+    resume(t, view) { return this.rpc("save_resume_view", { p_token: t, p_view: view }); },
+    history(t, rid) { return this.rpc("my_annotation_history", { p_token: t, p_response_id: rid }); },
     save(t, rid, data) { return this.rpc("save_annotation", { p_token: t, p_response_id: rid, p_data: data }); },
   };
 
@@ -57,17 +66,30 @@
           label: String.fromCharCode(65 + i), output: r.output,
           text_hash: r.text_hash, model: r.model }));
       });
-      const ann = LS.get("bg2demo_ann_" + t, {});
+      const ann = JSON.parse(localStorage.getItem("bg2demo_ann_" + t) || "{}");
       return { annotator: { id: t, name: t }, problems: d.problems, responses, annotations: Object.values(ann),
                stamp: { n: d.responses.length, t: "demo" } };
     },
     async stamp() { const d = await fetch("demo/demo_data.json", { cache: "no-store" }).then((r) => r.json()); return { n: d.responses.length, t: "demo" }; },
+    async history(t, rid) {
+      const saved = LS.get("bg2demo_ann_" + t, {})[rid];
+      const older = LS.get("bg2_versions_" + t + ":" + rid, []);
+      return saved ? [saved, ...older] : older;
+    },
     async save(t, rid, data) {
       await new Promise((r) => setTimeout(r, 120));
       if (window.__failSaves) throw new Error("simulated network error");
-      const ann = LS.get("bg2demo_ann_" + t, {});
+      const ann = JSON.parse(localStorage.getItem("bg2demo_ann_" + t) || "{}");
+      const k = "bg2_versions_" + t + ":" + rid;
+      const prev = ann[rid];
+      if (prev && signature(prev) !== signature(data)) {
+        const versions = JSON.parse(localStorage.getItem(k) || "[]");
+        if (!versions.length || signature(versions[0]) !== signature(prev)) {
+          if (!LS.set(k, [prev, ...versions].slice(0, 12))) throw Error("Cannot store version");
+        }
+      }
       ann[rid] = Object.assign({}, data, { response_id: rid, updated_at: new Date().toISOString() });
-      LS.set("bg2demo_ann_" + t, ann);
+      if (!LS.set("bg2demo_ann_" + t, ann)) throw Error("Cannot store annotation");
       return { ok: true, updated_at: ann[rid].updated_at };
     },
   };
@@ -81,7 +103,7 @@
   let lang = LANGS[0].key;
   let cur = {};                // lang -> response_id
   let queue = {};              // response_id -> {data, v}
-  let qVersion = 0, flushing = false, retryMs = 0, retryTimer = null, lastError = "";
+  let qVersion = 0, inFlight = null, lastSaved = null, retryMs = 0, retryTimer = null, lastError = "";
   let focusDim = null;         // dimension selected via keyboard
   let seen = {};               // response_ids present at first load (for "new" badges)
   let tick = null, lastActive = Date.now();
@@ -131,9 +153,22 @@
 
     recs = {};
     (w.annotations || []).forEach((a) => { if (respById[a.response_id]) recs[a.response_id] = normRec(a); });
-    queue = LS.get(qKey(), {});
+    if (first) {
+      queue = LS.get(qKey(), {});
+      qVersion = Math.max(0, ...Object.values(queue).map(q => q.v || 0));
+      lastSaved = (w.annotations || []).map(x => x.updated_at).filter(Boolean).sort().pop();
+    }
     Object.entries(queue).forEach(([rid, q]) => { if (respById[rid]) recs[rid] = normRec(Object.assign({ response_id: rid }, q.data)); });
 
+    if (first) {
+      syncViews = !DEMO && Object.hasOwn(w, "resume_view");
+      const pending = syncViews && LS.get(pendingViewKey(), null);
+      const view = pending || w.resume_view;
+      if (syncViews && view && LANGS.some(l => l.key === view.tab)) {
+        if (pending) pendingView = pending;
+        restorePosition(view);
+      }
+    }
     const saved = LS.get("bg2_pos_" + token, {});
     LANGS.forEach((L) => {
       const list = listFor(L.key);
@@ -171,12 +206,91 @@
     return recs[rid];
   }
   const isDone = (r) => !!r && DIMS.every((d) => r[d.key] != null);
-  const isStarted = (r) => !!r && (DIMS.some((d) => r[d.key] != null) || r.highlights.length || r.comment);
+  const isStarted = (r) => !!r && (DIMS.some((d) => r[d.key] != null) || r.highlights.length || r.comment || r.flag || r.unsure);
   const listFor = (L) => responses.filter((r) => r.lang === L);
   const probResponses = (uid, L) => responses.filter((r) => r.uid === uid && r.lang === L);
   const curResp = () => respById[cur[lang]];
   const showModel = (r) => !!(CFG.SHOW_MODEL_NAMES && r && r.model);
   const respName = (r) => "Response " + r.label + (showModel(r) ? " · " + r.model : "");
+
+  // Per-response editing. Snapshots own their highlights so later edits
+  // cannot change either a queued save or an undo state.
+  const edits = new Map();
+  const copyState = r => JSON.parse(JSON.stringify(payload(r)));
+  function signature(r) {
+    const state = copyState(normRec(r));
+    delete state.seconds;
+    state.highlights.forEach(h => delete h.lost);
+    return JSON.stringify(state);
+  }
+  function editStack(rid) {
+    if (!edits.has(rid)) edits.set(rid, {undo: [], redo: [], typedAt: 0});
+    return edits.get(rid);
+  }
+  function refreshHistoryButtons() {
+    if (!$("#undo") || !curResp()) return;
+    const stack = editStack(cur[lang]);
+    for (const direction of ["undo","redo"]) $("#" + direction).disabled = !stack[direction].length;
+  }
+  function checkpoint(r, typing = false) {
+    const stack = editStack(r.response_id);
+    if (!typing || !stack.typedAt || Date.now() - stack.typedAt > 900) {
+      stack.undo.push(copyState(r));
+      if (stack.undo.length > 60) stack.undo.shift();
+    }
+    stack.typedAt = typing ? Date.now() : 0;
+    stack.redo.length = 0;
+    refreshHistoryButtons();
+  }
+  function applyState(state) {
+    const rid = cur[lang], r = rec(rid);
+    const elapsed = r.seconds;
+    Object.assign(r, copyState(normRec(state)), { seconds: elapsed });
+    markDirty(rid); hideBar(); hidePop();
+    const scroll = $("#mid").scrollTop;
+    renderTabs(); renderLeft(); renderMid(); renderRight();
+    $("#mid").scrollTop = scroll;
+  }
+  function moveEdit(direction) {
+    const rid = cur[lang], stack = editStack(rid);
+    if (!stack[direction].length) return;
+    stack.typedAt = 0;
+    stack[direction === "undo" ? "redo" : "undo"].push(copyState(rec(rid)));
+    applyState(stack[direction].pop());
+  }
+  async function showVersions() {
+    const rid = cur[lang];
+    openModal("<h2>Version history</h2><p>Loading saved annotations…</p>");
+    try {
+      const versions = await API.history(token, rid);
+      if (rid !== cur[lang] || $("#modal").classList.contains("hidden")) return;
+      const current = signature(rec(rid));
+      let last = current;
+      const earlier = versions.filter(v => {
+        const id = signature(v), different = id !== last;
+        last = id;
+        return different;
+      });
+      const items = earlier.map((v,i) => `
+        <div class="version">
+          <div><strong>${esc(new Date(v.updated_at).toLocaleString())}</strong>
+          <p>${DIMS.map(d => esc(d.label) + " " + (v[d.key] ?? "–")).join(" · ")}</p>
+          <p>${v.highlights.length} highlights ${v.flag ? " · Needs review" : ""}${v.unsure ? " · Not sure" : ""}</p>
+          ${v.comment ? `<p class="bn">${esc(v.comment)}</p>` : ""}
+          ${v.highlights.length ? `<details><summary>Highlight text</summary>${v.highlights.map(h => `<p class="bn">${esc(h.dim)} · ${esc(h.text)}</p>`).join("")}</details>` : ""}
+          </div><button class="btn small" data-version="${i}">Restore</button>
+        </div>`).join("");
+      openModal(`<h2>Version history</h2><p>${esc(respName(curResp()))}</p>
+        <p>${items ? "Restore an earlier annotation as a new edit. You can undo the change." : "No earlier saved annotations for this response."}</p>${items}`);
+      document.querySelectorAll("#modal [data-version]").forEach(b => b.onclick = () => {
+        if (rid !== cur[lang]) return;
+        checkpoint(rec(rid)); closeModal(); applyState(earlier[+b.dataset.version]);
+        toast("Version restored. Use Undo to revert.");
+      });
+    } catch (e) {
+      openModal("<h2>History unavailable</h2><p>Try again after reconnecting. Your current work is unchanged.</p>");
+    }
+  }
 
   /* =================== saving =================== */
   // text_hash records which version of the response text the annotator saw.
@@ -184,7 +298,7 @@
   function markDirty(rid) {
     const r = rec(rid);
     if (!r.text_hash) r.text_hash = respById[rid].text_hash;
-    queue[rid] = { data: payload(r), v: ++qVersion };
+    queue[rid] = { data: copyState(r), v: ++qVersion };
     LS.set(qKey(), queue);
     setPill();
     clearTimeout(markDirty._t);
@@ -195,47 +309,89 @@
              flag: r.flag, unsure: r.unsure, comment: r.comment, highlights: r.highlights,
              text_hash: r.text_hash, seconds: Math.round(r.seconds || 0) };
   }
-  async function flushQueue() {
-    if (flushing) return;
-    flushing = true; setPill();
-    try {
-      for (const rid of Object.keys(queue)) {
-        const item = queue[rid]; if (!item) continue;
-        try {
-          const res = await API.save(token, rid, item.data);
-          if (queue[rid] && queue[rid].v === item.v) { delete queue[rid]; LS.set(qKey(), queue); }
-          if (recs[rid] && res && res.updated_at) recs[rid].updated_at = res.updated_at;
-          retryMs = 0; lastError = "";
-        } catch (e) {
-          lastError = e.message || String(e);
-          if (/invalid_token/.test(lastError)) { flushing = false; LS.del("bg2_token"); return renderLogin("Your access code is no longer valid."); }
-          retryMs = Math.min(retryMs ? retryMs * 2 : 3000, 60000);
-          clearTimeout(retryTimer); retryTimer = setTimeout(flushQueue, retryMs);
-          break;
+  function flushQueue() {
+    if (inFlight) return inFlight;
+    clearTimeout(retryTimer); retryTimer = null;
+    inFlight = drain().finally(() => {
+      inFlight = null;
+      if (Object.keys(queue).length) retryTimer = setTimeout(flushQueue, retryMs || 600);
+      setPill();
+    });
+    return inFlight;
+  }
+  async function drain() {
+    lastError = ""; setPill();
+    for (const rid of Object.keys(queue)) {
+      const item = queue[rid];
+      if (!item) continue;
+      try {
+        const res = await API.save(token, rid, item.data);
+        if (!res || !res.ok) throw Error("Save was not confirmed");
+        if (queue[rid] === item) {
+          delete queue[rid];
+          if (Object.keys(queue).length) LS.set(qKey(), queue);
+          else LS.del(qKey());
         }
+        lastSaved = res.updated_at || new Date().toISOString();
+        if (recs[rid]) recs[rid].updated_at = lastSaved;
+        retryMs = 0;
+      } catch (e) {
+        lastError = e.message || String(e);
+        retryMs = Math.min(retryMs ? retryMs * 2 : 3000, 60000);
+        break;
       }
-    } finally { flushing = false; setPill(); }
-    if (Object.keys(queue).length && !retryTimer) { retryTimer = setTimeout(flushQueue, 1500); }
-    else if (!Object.keys(queue).length) { clearTimeout(retryTimer); retryTimer = null; }
+    }
   }
   function setPill() {
     const p = $("#pill"); if (!p) return;
     const n = Object.keys(queue).length;
-    if (!n) { p.className = "pill ok"; p.textContent = DEMO ? "✓ All saved (demo, in this browser)" : "✓ All saved"; p.title = ""; }
-    else if (lastError) { p.className = "pill err"; p.textContent = `⚠ ${n} unsaved — retrying`; p.title = lastError; }
-    else { p.className = "pill busy"; p.textContent = "Saving…"; p.title = ""; }
+    const stamp = lastSaved ? new Date(lastSaved).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"}) : "";
+    p.title = lastError || (lastSaved ? new Date(lastSaved).toLocaleString() : "");
+    if (storageErrors.size) {
+      p.className = "pill err";
+      p.textContent = "Browser storage failed · Back up now";
+      p.title = "Download a progress file from Menu before closing. Free browser space and try Save progress.";
+    } else if (viewError) {
+      p.className = "pill err";
+      p.textContent = "Position sync pending · Retrying";
+    } else if (n && lastError) {
+      p.className = "pill err";
+      p.textContent = n + " pending · Retrying";
+    } else if (n || pendingView) {
+      p.className = "pill busy"; p.textContent = "Saving…";
+    } else {
+      p.className = "pill ok";
+      p.textContent = (DEMO ? "Saved locally" : "Synced") + (stamp ? " · " + stamp : "");
+    }
   }
-  // explicit "Save progress": commit time on the current response, push everything, confirm
   async function saveNow(announce) {
     commitTime();
     const r = curResp(); if (r && isStarted(recs[r.response_id])) markDirty(r.response_id);
     clearTimeout(markDirty._t);
-    savePos();
-    await flushQueue();
-    if (!announce) return;
-    const n = Object.keys(queue).length;
-    if (n) toast(`⚠ ${n} change${n > 1 ? "s are" : " is"} kept in this browser and will be sent when the connection is back.`, "err");
-    else toast(`✓ Progress saved${DEMO ? " in this browser" : ""}. You can close this page and continue later ${DEMO ? "by entering the same name" : "with the same code or link"}.`);
+    savePos(); saveView();
+    if (storageErrors.has("bg2_token")) LS.set("bg2_token", token);
+    if (storageErrors.has("bg2_tab_" + token)) LS.set("bg2_tab_" + token, lang);
+    if (inFlight) await inFlight;
+    if (Object.keys(queue).length) await flushQueue();
+    if (syncViews) {
+      if (viewFlight) await viewFlight;
+      if (pendingView) await flushView();
+      if (pendingView) {
+        toast("Position sync pending. Retry Save progress before signing out.", "err");
+        return false;
+      }
+    }
+    if (storageErrors.size) {
+      toast("Browser storage failed. Download a JSON backup before leaving.", "err");
+      return false;
+    }
+    if (Object.keys(queue).length) {
+      toast("Changes pending. Keep this tab open to retry or download a backup.", "err");
+      return false;
+    }
+    setPill();
+    if (announce) toast(DEMO ? "Progress saved in this browser." : "Progress saved to your account.");
+    return true;
   }
   function toast(msg, kind) {
     let t = $("#toast");
@@ -244,8 +400,14 @@
     clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.add("hidden"), 4500);
   }
   window.addEventListener("beforeunload", (e) => {
-    commitTime();
-    if (Object.keys(queue).length) { flushQueue(); e.preventDefault(); e.returnValue = ""; }
+    commitTime(); saveView();
+    if (Object.keys(queue).length || storageErrors.size) { flushQueue(); e.preventDefault(); e.returnValue = ""; }
+  });
+
+  window.addEventListener("online", () => { if (token) { flushQueue(); flushView(); } });
+  window.addEventListener("pagehide", saveView);
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden && curResp()) { saveView(); flushView(); if (Object.keys(queue).length) flushQueue(); }
   });
 
   /* =================== timers: time-on-task + new-data poll =================== */
@@ -272,7 +434,7 @@
     b.innerHTML = `🆕 New model responses were added${diff > 0 ? ` (${diff})` : ""}. All your work stays saved.
       <button class="btn small primary" id="reloadData">Load now</button>`;
     b.classList.remove("hidden"); $(".layout").classList.add("with-banner");
-    $("#reloadData").onclick = async () => { commitTime(); await flushQueue(); await loadAll(false); };
+    $("#reloadData").onclick = async () => { commitTime(); if (await saveNow(false)) await loadAll(false); };
   }
 
   /* =================== shell =================== */
@@ -282,7 +444,7 @@
         <div class="brand">BanglaGeo · Reasoning Annotation<small>${esc(me.name || me.id)}${DEMO ? " · demo" : ""}</small></div>
         <div class="tabs" id="tabs"></div>
         <div class="spacer"></div>
-        <span class="pill" id="pill"></span>
+        <span class="pill" id="pill" role="status" aria-live="polite"></span>
         <button class="btn primary" id="saveBtn" title="Save everything now (Ctrl/⌘+S). You can close the page and continue later.">💾 Save progress</button>
         <div class="menu"><button class="btn" id="menuBtn">☰ Menu</button>
           <div class="menu-list hidden" id="menuList">
@@ -309,7 +471,7 @@
       if (a === "report") downloadReport();
       if (a === "backup") downloadBackup();
       if (a === "restore") pickBackup();
-      if (a === "logout") saveNow().then(() => { LS.del("bg2_token"); location.reload(); });
+      if (a === "logout") saveNow().then(ok => { if (ok && LS.del("bg2_token")) { activeView = null; location.reload(); } });
     };
     $("#saveBtn").onclick = () => saveNow(true);
     setPill();
@@ -330,7 +492,90 @@
     renderAll();
   }
 
-  function renderAll() { renderTabs(); renderLeft(); renderMid(); renderRight(); savePos(); shownAt = Date.now(); }
+  // Retain the last reading position for each tab and response.
+  let activeView = null, viewTimer = null;
+  let syncViews = false, pendingView = null, viewFlight = null, viewError = false, syncTimer;
+  const pendingViewKey = () => "bg2_view_pending_" + token;
+  function restorePosition(view) {
+    const valid = {};
+    for (const {key} of LANGS) {
+      const rid = view.position?.[key];
+      if (respById[rid]?.lang !== key) continue;
+      valid[key] = rid;
+      const v = view.views?.[rid];
+      if (v && Array.isArray(v.folds)) LS.set(viewKey(rid), v);
+    }
+    if (valid[view.tab]) {
+      LS.set("bg2_pos_" + token, valid);
+      LS.set("bg2_tab_" + token, view.tab);
+    }
+  }
+  function scheduleSync() {
+    if (!syncViews || !activeView) return;
+    const views = {};
+    for (const rid of Object.values(cur)) views[rid] = LS.get(viewKey(rid), null);
+    pendingView = {position: {...cur}, tab: lang, views};
+    LS.set(pendingViewKey(), pendingView);
+    clearTimeout(syncTimer);
+    syncTimer = setTimeout(flushView, 900);
+    setPill();
+  }
+  function flushView() {
+    if (!syncViews || !pendingView || viewFlight) return viewFlight;
+    clearTimeout(syncTimer);
+    const item = pendingView;
+    viewFlight = API.resume(token, item).then(result => {
+      if (!result?.ok) throw Error("Position not saved");
+      viewError = false;
+      if (pendingView === item) { pendingView = null; LS.del(pendingViewKey()); }
+    }).catch(() => { viewError = true; }).finally(() => {
+      viewFlight = null;
+      if (pendingView) {
+        clearTimeout(syncTimer);
+        syncTimer = setTimeout(flushView, viewError ? 5000 : 900);
+      }
+      setPill();
+    });
+    return viewFlight;
+  }
+  function viewKey(rid) { return "bg2_view_" + token + ":" + rid; }
+  function saveView() {
+    clearTimeout(viewTimer);
+    if (!activeView || !$("#mid")) return;
+    const folds = [...document.querySelectorAll("#sol .fold:not(.collapsed)")].map(el => el.dataset.fold);
+    LS.set(viewKey(activeView), { mid: $("#mid").scrollTop, left: $("#left").scrollTop,
+      right: $("#right").scrollTop, page: window.scrollY, dim: focusDim, folds });
+    scheduleSync();
+  }
+  function scheduleView() {
+    clearTimeout(viewTimer);
+    viewTimer = setTimeout(saveView, 120);
+  }
+  if ("scrollRestoration" in history) history.scrollRestoration = "manual";
+  window.addEventListener("scroll", scheduleView, {passive: true});
+  function renderAll() {
+    const rid = cur[lang];
+    activeView = rid;
+    const saved = LS.get(viewKey(rid), {});
+    focusDim = DIM[saved.dim] ? saved.dim : null;
+    renderSolution.open = Object.fromEntries((saved.folds || []).map(key => [key, true]));
+    renderTabs(); renderLeft(); renderMid(); renderRight(); savePos(); shownAt = Date.now();
+    for (const id of ["left","mid","right"]) {
+      const panel = $("#" + id);
+      panel.onscroll = scheduleView;
+      panel.scrollTop = saved[id] || 0;
+    }
+    window.scrollTo(0, saved.page || 0);
+    scheduleSync();
+    const img = $("#diag img");
+    if (img && !img.complete && (saved.page || saved.left)) {
+      img.addEventListener("load", () => {
+        if (activeView !== rid || !img.isConnected) return;
+        $("#left").scrollTop = saved.left || 0;
+        if (saved.page) window.scrollTo(0, saved.page);
+      }, {once:true});
+    }
+  }
   function savePos() { const s = LS.get("bg2_pos_" + token, {}); s[lang] = cur[lang]; LS.set("bg2_pos_" + token, s); }
 
   /* =================== left: problem =================== */
@@ -398,14 +643,22 @@
         </div>
         ${changed ? `<div class="banner warn" style="margin:10px 0 0">⚠ This response's text changed after you annotated it (the model was re-run).
           Please re-check your highlights and scores.<button class="btn small" id="ackChanged">✓ I've checked</button></div>` : ""}
+        <div class="edit-actions" role="group" aria-label="Edit this annotation">
+          <button class="btn small" id="undo" title="Ctrl or Command + Z">↶ Undo</button>
+          <button class="btn small" id="redo" title="Ctrl or Command + Shift + Z">↷ Redo</button>
+          <button class="btn small" id="versions">Version history</button>
+        </div>
         <div class="sol bn" id="sol"></div>
         <div class="hint">Select text, then press a <b>V/K/R/L</b> button (or the <kbd>V</kbd><kbd>K</kbd><kbd>R</kbd><kbd>L</kbd> keys) to highlight it.
           Click a highlight to change its dimension or delete it.</div>
       </div>`;
     renderSolution();
+    $("#undo").onclick = () => moveEdit("undo");
+    $("#redo").onclick = () => moveEdit("redo");
+    $("#versions").onclick = showVersions;
     const ack = $("#ackChanged");
-    if (ack) ack.onclick = () => { R.text_hash = r.text_hash; markDirty(r.response_id); renderMid(); };
-    $("#mid").scrollTop = 0;
+    if (ack) ack.onclick = () => { checkpoint(R); R.text_hash = r.text_hash; markDirty(r.response_id); renderMid(); };
+    refreshHistoryButtons();
   }
 
   // highlights whose text no longer matches (response re-run) are moved to the nearest match
@@ -490,7 +743,7 @@
     sol.querySelectorAll(".fold").forEach((el) => (el.onclick = (e) => {
       if (e.target !== el) return;
       const o = renderSolution.open = renderSolution.open || {}; o[el.dataset.fold] = !o[el.dataset.fold];
-      el.classList.toggle("collapsed");
+      el.classList.toggle("collapsed"); scheduleView();
     }));
     sol.querySelectorAll("mark").forEach((m) => (m.onclick = (e) => {
       const sel = window.getSelection(); if (sel && !sel.isCollapsed) return;
@@ -548,8 +801,10 @@
   function addHighlight(dim) {
     const s = pendingSel || readSelection(); if (!s) return;
     const r = curResp(); const R = rec(r.response_id); const raw = r.output || "";
-    if (!R.highlights.some((h) => h.dim === dim && h.start === s.start && h.end === s.end))
+    if (!R.highlights.some((h) => h.dim === dim && h.start === s.start && h.end === s.end)) {
+      checkpoint(R);
       R.highlights.push({ dim, start: s.start, end: s.end, text: raw.slice(s.start, s.end) });
+    }
     window.getSelection().removeAllRanges(); hideBar();
     markDirty(r.response_id); renderSolution(); renderRight();
   }
@@ -578,10 +833,10 @@
     let left = Math.min(rc.left + window.scrollX, window.scrollX + document.documentElement.clientWidth - pop.offsetWidth - 8);
     pop.style.left = Math.max(8, left) + "px"; pop.style.top = (rc.bottom + window.scrollY + 6) + "px";
     pop.querySelectorAll("button[data-k]").forEach((b) => (b.onclick = () => {
-      R.highlights[+b.dataset.i].dim = b.dataset.k; markDirty(r.response_id); renderSolution(); renderRight(); hidePop();
+      checkpoint(R); R.highlights[+b.dataset.i].dim = b.dataset.k; markDirty(r.response_id); renderSolution(); renderRight(); hidePop();
     }));
     pop.querySelectorAll("button[data-del]").forEach((b) => (b.onclick = () => {
-      R.highlights.splice(+b.dataset.del, 1); markDirty(r.response_id); renderSolution(); renderRight(); hidePop();
+      checkpoint(R); R.highlights.splice(+b.dataset.del, 1); markDirty(r.response_id); renderSolution(); renderRight(); hidePop();
     }));
     $("#popClose").onclick = hidePop;
   }
@@ -611,7 +866,7 @@
         <label><input type="checkbox" id="flag" ${R.flag ? "checked" : ""}> 🚩 Needs review</label>
         <label><input type="checkbox" id="unsure" ${R.unsure ? "checked" : ""}> 🤔 Not sure</label>
       </div>
-      <textarea id="comment" class="bn" placeholder="Comment (optional)…">${esc(R.comment)}</textarea>
+      <textarea id="comment" maxlength="5000" class="bn" placeholder="Comment (optional)…">${esc(R.comment)}</textarea>
       <div class="navbtns"><button class="btn" id="prev" ${i <= 0 ? "disabled" : ""}>← Previous</button>
         <button class="btn primary" id="next">${i >= list.length - 1 ? "Finish ✓" : "Save & next →"}</button></div>
       <div class="hint">Shortcuts: pick <kbd>V</kbd>/<kbd>K</kbd>/<kbd>R</kbd>/<kbd>L</kbd> → <kbd>2</kbd>/<kbd>1</kbd>/<kbd>0</kbd>, <kbd>Enter</kbd> next, <kbd>[</kbd> previous, <kbd>Ctrl/⌘+S</kbd> save</div>
@@ -622,18 +877,19 @@
       el.querySelector(".dh").onclick = () => { focusDim = focusDim === k ? null : k; renderRight(); };
     });
     $("#right").querySelectorAll("[data-del]").forEach((b) => (b.onclick = () => {
-      R.highlights.splice(+b.dataset.del, 1); markDirty(r.response_id); renderSolution(); renderRight();
+      checkpoint(R); R.highlights.splice(+b.dataset.del, 1); markDirty(r.response_id); renderSolution(); renderRight();
     }));
     $("#right").querySelectorAll("[data-flash]").forEach((b) => (b.onclick = () => flashHighlight(+b.dataset.flash)));
-    $("#flag").onchange = (e) => { R.flag = e.target.checked; markDirty(r.response_id); renderLeft(); };
-    $("#unsure").onchange = (e) => { R.unsure = e.target.checked; markDirty(r.response_id); };
-    $("#comment").oninput = (e) => { R.comment = e.target.value; markDirty(r.response_id); };
+    $("#flag").onchange = (e) => { checkpoint(R); R.flag = e.target.checked; markDirty(r.response_id); renderLeft(); };
+    $("#unsure").onchange = (e) => { checkpoint(R); R.unsure = e.target.checked; markDirty(r.response_id); };
+    $("#comment").oninput = (e) => { checkpoint(R, true); R.comment = e.target.value; markDirty(r.response_id); };
+    $("#comment").onblur = () => { editStack(r.response_id).typedAt = 0; };
     $("#prev").onclick = () => step(-1);
     $("#next").onclick = () => step(1);
   }
-  function setScore(k, n) {
+  function setScore(k, n, toggle = true) {
     const r = curResp(); const R = rec(r.response_id);
-    R[k] = R[k] === n ? null : n;          // clicking the same value again clears it
+    checkpoint(R); R[k] = toggle && R[k] === n ? null : n;          // clicking the same value again clears it
     focusDim = k; markDirty(r.response_id); renderRight(); renderTabs(); renderLeft();
   }
   function flashHighlight(idx) {
@@ -646,6 +902,7 @@
 
   /* =================== navigation =================== */
   function leaveResponse() {
+    saveView();
     const r = curResp(); if (!r) return;
     const R = recs[r.response_id];
     if (R && isStarted(R)) markDirty(r.response_id);   // persists time-on-task too
@@ -678,7 +935,13 @@
     if (!curResp() || !$("#modal").classList.contains("hidden")) { if (e.key === "Escape") closeModal(); return; }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") { e.preventDefault(); saveNow(true); return; }
     const tag = (e.target.tagName || "").toLowerCase();
-    if (tag === "textarea" || tag === "input" || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (tag === "textarea" || tag === "input") return;
+    if ((e.ctrlKey || e.metaKey) && ["z","y"].includes(e.key.toLowerCase())) {
+      e.preventDefault();
+      moveEdit(e.shiftKey || e.key.toLowerCase() === "y" ? "redo" : "undo");
+      return;
+    }
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
     const k = e.key.toLowerCase();
     const dim = DIMS.find((d) => d.short.toLowerCase() === k);
     if (dim) {
@@ -686,7 +949,7 @@
       focusDim = dim.key; renderRight(); e.preventDefault(); return;
     }
     if ((k === "0" || k === "1" || k === "2") && focusDim) {
-      const r = curResp(); rec(r.response_id)[focusDim] = null; setScore(focusDim, +k);
+      const r = curResp(); setScore(focusDim, +k, false);
       const nx = DIMS[DIMS.findIndex((d) => d.key === focusDim) + 1];
       if (nx && rec(r.response_id)[nx.key] == null) { focusDim = nx.key; renderRight(); }
       e.preventDefault(); return;
@@ -708,6 +971,8 @@
   function closeModal() { $("#modal").classList.add("hidden"); }
   function showGuide() {
     openModal(`<h2>Guide</h2>
+      <p><b>Undo / Redo</b> work on the current response. Use Ctrl or ⌘ with Z to undo and Shift + Z to redo. In the comment box, these keys edit text. Use <b>Version history</b> to restore an earlier save, including its highlights and review flags.</p>
+      <p>Check the save status before leaving. In demo mode, progress stays in this browser. Use Menu → Download progress file for a backup.</p>
       <p>For each problem you will see solutions from several AI models${CFG.SHOW_MODEL_NAMES ? " (the model name is shown above each response)" : ". Model names are hidden (Response A, B, C…)"}, and the order is different for every annotator.
       The <b>two tabs</b> at the top hold Bangla and English reasoning separately; please do both.</p>
       <ol>
@@ -781,7 +1046,13 @@
   // progress file: lets an annotator move their work to another browser / computer
   function downloadBackup() {
     commitTime();
-    const out = { tool: "banglageo-annotation", version: 2, annotator: me.id, saved_at: new Date().toISOString(),
+    saveView();
+    const views = {};
+    for (const r of responses) {
+      const v = LS.get(viewKey(r.response_id), null);
+      if (v) views[r.response_id] = v;
+    }
+    const out = { tool: "banglageo-annotation", version: 3, views, annotator: me.id, saved_at: new Date().toISOString(),
       position: Object.assign({}, cur), tab: lang,
       annotations: Object.values(recs).filter(isStarted).map((R) => Object.assign({ response_id: R.response_id }, payload(R))) };
     save(new Blob([JSON.stringify(out, null, 1)], { type: "application/json" }), `progress_${me.id}.json`);
@@ -792,15 +1063,22 @@
     inp.onchange = async () => {
       const f = inp.files && inp.files[0]; if (!f) return;
       let d; try { d = JSON.parse(await f.text()); } catch (e) { return toast("⚠ That file is not a valid progress file.", "err"); }
-      if (!d || !Array.isArray(d.annotations)) return toast("⚠ That file is not a valid progress file.", "err");
-      const mine = d.annotations.filter((a) => respById[a.response_id]);
+      if (!d || !Array.isArray(d.annotations) || d.annotations.some(x => !x || !Array.isArray(x.highlights) || x.highlights.some(h => !h || !Object.hasOwn(DIM, h.dim) || typeof h.text !== "string" || !Number.isInteger(h.start) || !Number.isInteger(h.end)))) return toast("⚠ That file is not a valid progress file.", "err");
+      if (d.annotator && d.annotator !== me.id && !confirm("This progress file belongs to another annotator. Import into your current account?")) return;
+      const mine = d.annotations.filter((a) => Object.hasOwn(respById, a.response_id));
       const clash = mine.filter((a) => isStarted(recs[a.response_id])).length;
       const replace = !clash || confirm(`${clash} response(s) in the file are already annotated here. Replace them with the file's version?\n(Cancel = only load the others.)`);
       const newer = mine.filter((a) => replace || !isStarted(recs[a.response_id]));
-      newer.forEach((a) => { recs[a.response_id] = normRec(a); markDirty(a.response_id); });
-      if (d.position) Object.entries(d.position).forEach(([L, rid]) => { if (respById[rid]) cur[L] = rid; });
+      newer.forEach((a) => { checkpoint(rec(a.response_id)); recs[a.response_id] = normRec(a); markDirty(a.response_id); });
+      if (d.position) Object.entries(d.position).forEach(([L, rid]) => {
+        if (respById[rid]?.lang === L) cur[L] = rid;
+      });
+      LS.set("bg2_pos_" + token, cur);
+      if (d.views) for (const [rid, view] of Object.entries(d.views)) {
+        if (respById[rid] && view && typeof view === "object" && Array.isArray(view.folds)) LS.set(viewKey(rid), view);
+      }
       if (d.tab && listFor(d.tab).length) lang = d.tab;
-      renderAll(); await saveNow();
+      LS.set("bg2_tab_" + token, lang); renderAll(); if (!await saveNow()) return;
       toast(`✓ Loaded ${newer.length} of ${d.annotations.length} responses from the file.`);
     };
     inp.click();
