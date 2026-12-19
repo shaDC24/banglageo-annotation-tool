@@ -71,7 +71,8 @@ def check_site(apply=False):
         rid = f"{uid}::{lang}::{model}"
         body = row["output"]
         if (uid not in questions or not model or lang not in prompts or row["prompt_type"] != prompts[lang]
-                or rid in seen or row["response_id"] != rid or not body.strip()
+                or rid in seen or row["response_id"] not in (rid, rid + "::" + row["text_hash"])
+                or not body.strip()
                 or hashlib.md5(body.encode("utf-8")).hexdigest() != row["text_hash"]):
             raise ValueError(f"Invalid response {rid}")
         seen.add(rid)

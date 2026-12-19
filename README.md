@@ -7,7 +7,7 @@ Bangla and English reasoning are in **separate tabs**.
 
 ## Current annotation set and setup
 
-The local preview uses 20 questions and 12 model labels per language. A complete bundle has 480 responses including Gemini 3.1 Flash Lite in both languages. Check the current files with the validation command below. Gemini 3.8 Flash is a separate model. The two historical LLaVA runs used different checkpoints, so exclude that pair from same-model language comparisons until rerun.
+The local preview uses 20 questions and 12 model labels per language. A complete bundle has 480 responses including Gemini 3.1 Flash Lite in both languages. Check the current files with the validation command below. Gemini 3.8 Flash is a separate model. Both language tabs now use the supplied llava_2_8b outputs.
 
 From the site root, check the exact preview bundle offline with Python 3.8 or later.
 
@@ -23,16 +23,16 @@ python tools/push_responses.py --site-bundle --upload
 
 Use a fresh project or verify that existing question and response IDs match before uploading. Older deployments with hashed IDs need a separate migration to retain links to existing ratings. The site uses numeric question IDs and joins the supplied raw exports by normalized question and diagram filename.
 
-## Publish the updated 20-question human evaluation
+## Publish the rerun for the 20 selected questions
 
-This update replaces 1304 with 3471 in slot 3 and 5367 with 1676 in slot 15. The selected inputs are `CODE_BASE/data/visual_problem_sample_for_human.csv` and the twelve CSVs in `CODE_BASE/human_evaluation/sample_20/`. The reviewed site bundle contains 480 responses. Both language tabs use the stored raw model text.
+Use this update for an existing 20-question deployment. The new active set contains 400 responses from the main `outputs.zip` runs and the existing 80 GPT and Gemini responses. The smoke tests are excluded. The two prompts are `diagram` and `diagram_bangla_reasoning`.
 
-1. Ask annotators to sync pending work and pause. Check the bundle offline with `python -X utf8 tools/sync_sample_20.py`.
-2. For an existing site on the previous 20-question set, run `supabase/sync_sample_20.sql` once in Supabase SQL Editor. This installs the service-role function. Keep the existing schema and login settings.
-3. Run `python -X utf8 tools/sync_sample_20.py --apply` from the site directory. Confirm the project name before entering the secret key in the hidden terminal prompt. The tool checks the previous snapshot, backs up the active workload, annotations and history in `~/.banglageo/replacements/`, and uploads the two new diagrams. It then switches both questions together and verifies the active data. Storage is separate from the database transaction, so an interrupted run may leave unused images. An unexpected server dataset stops the update.
-4. Refresh browser tabs. To verify again use `python -X utf8 tools/sync_sample_20.py --verify`. Both new questions should have 12 responses per language. The two old questions and their annotations are archived. The other 432 responses retain their IDs and raw text, with reviewed prediction metadata. The website shows the gold answer and full model text.
+1. Ask annotators to save pending work and pause. Run `python -X utf8 tools/sync_sample_20.py` in the site directory for an offline check.
+2. Run the current `supabase/sync_sample_20.sql` in the Supabase SQL Editor even if an earlier version was installed. This installs the service-role function.
+3. Run `python -X utf8 tools/sync_sample_20.py --apply`. Confirm the project before entering your secret key in the hidden terminal prompt. The tool checks the previous snapshot, backs up the active workload, annotations and history under `~/.banglageo/replacements/`, checks the two replacement diagrams and publishes the new responses in one transaction. It also supports the earlier selection with 1304 and 5367. Storage is separate from the transaction. Unexpected remote data stops publication.
+4. Check the confirmation and refresh the open tabs. Use `python -X utf8 tools/sync_sample_20.py --verify` for a separate read-only comparison.
 
-If the original 20-question replacement has already run, run the updated SQL once and use the same command to apply the six prediction corrections. The prediction-only update preserves raw outputs, ratings and highlights. This command is for the reviewed 20-question transition only. On a brand new, empty project use the initial upload instructions above. The initial uploader does not archive old questions.
+For sites already on 3471 and 1676, 344 IDs retain their ratings. The 96 changed texts use a new ID with a text hash suffix. All 40 LLaVA responses use the new model label `llava_2_8b`. Previous responses, annotations and history remain archived. The 136 new entries need independent review. On the earlier question selection the number of unchanged IDs is smaller. A full upload with the ordinary uploader cannot archive superseded rows.
 
 ## Replace one VisGeo question
 

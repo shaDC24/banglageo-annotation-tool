@@ -20,42 +20,18 @@ begin
        or exists (select from public.responses where active and text_hash<>md5(output)) then
         raise exception 'Site changed since backup. Check the current dataset.';
     end if;
-    -- An already migrated project can receive the six reviewed predictions.
-    -- Require the entire active set, including raw text, to match before writing.
-    if current_questions ?& array['3471','1676'] then
-        if p_preview is null or jsonb_array_length(q) is distinct from 20
-           or jsonb_array_length(r) is distinct from 480
-           or current_questions is distinct from
-              (select jsonb_object_agg(v->>'uid', v) from jsonb_array_elements(q) v)
-           or (select jsonb_object_agg(response_id, to_jsonb(t)-'active'-'created_at'-'updated_at'-'predicted_answer')
-                 from public.responses t where active) is distinct from
-              (select jsonb_object_agg(v->>'response_id',v-'predicted_answer') from jsonb_array_elements(r) v)
-           or exists (select from jsonb_array_elements(r) v where not (v ? 'predicted_answer')
-                      or (v->>'predicted_answer' is distinct from current_items->(v->>'response_id')->>'predicted_answer'
-                          and v->>'response_id' <> all(array['1650::en::gemma3_12b', '1654::en::glm4_1v_9b', '1718::en::llama32_vision_11b', '3699::en::llama32_vision_11b', '3970::en::glm4_1v_9b', '4031::en::glm4_1v_9b']))) then
-            raise exception 'Unexpected data for the prediction-only update';
-        end if;
-        if p_preview then return 'ready'; end if;
-        update public.responses t set predicted_answer=x.predicted_answer, updated_at=clock_timestamp()
-          from jsonb_to_recordset(r) as x(response_id text,predicted_answer text)
-          where t.active and t.response_id=x.response_id and t.predicted_answer is distinct from x.predicted_answer;
-        if (select jsonb_object_agg(response_id,to_jsonb(t)-'active'-'created_at'-'updated_at')
-            from public.responses t where active) is distinct from
-           (select jsonb_object_agg(v->>'response_id',v) from jsonb_array_elements(r) v) then
-            raise exception 'Prediction verification failed';
-        end if;
-        return 'synced';
-    end if;
     if p_preview is null or jsonb_array_length(q) is distinct from 20
        or jsonb_array_length(r) is distinct from 480
        or (select count(distinct v->>'uid') from jsonb_array_elements(q) v) <> 20
        or (select count(distinct (v->>'sort_order')::integer) from jsonb_array_elements(q) v) <> 20
        or (select count(distinct v->>'response_id') from jsonb_array_elements(r) v) <> 480
        or (select count(distinct model) from public.responses where active) <> 12
-       or current_questions->'1304'->>'sort_order' is distinct from '3'
-       or current_questions->'5367'->>'sort_order' is distinct from '15'
-       or current_questions ?| array['3471','1676'] then
-        raise exception 'Expected the original 20-question site and 480 replacement responses';
+       or (select count(*) from public.responses where active) <> 480
+       or (select count(distinct (v->>'uid',v->>'lang',v->>'model')) from jsonb_array_elements(r) v) <> 480
+       or (select count(distinct v->>'model') from jsonb_array_elements(r) v) <> 12
+       or not exists (select from jsonb_array_elements(r) v where v->>'model'='llava_2_8b')
+       or not (current_questions ?& array['1304','5367'] or current_questions ?& array['3471','1676']) then
+        raise exception 'Expected a complete previous sample and the 12-model rerun';
     end if;
     for item in select value from jsonb_array_elements(q) loop
         if item->>'uid' is distinct from
@@ -71,11 +47,15 @@ begin
         select from jsonb_to_recordset(r) as x(response_id text,uid text,lang text,model text,
                                                prompt_type text,output text,text_hash text)
          where x.lang is null or x.lang not in ('bn','en')
-           or x.response_id is distinct from x.uid||'::'||x.lang||'::'||x.model
+           or coalesce(x.model,'')='' or x.model='llava_1_5_7b'
+           or x.response_id is null
+           or x.response_id not in (x.uid||'::'||x.lang||'::'||x.model,
+                                    x.uid||'::'||x.lang||'::'||x.model||'::'||x.text_hash)
            or x.prompt_type is distinct from (case x.lang when 'bn' then 'diagram_bangla_reasoning' else 'diagram' end)
            or coalesce(btrim(x.output),'')='' or x.text_hash is distinct from md5(x.output)
            or not exists (select from jsonb_array_elements(q) p where p->>'uid'=x.uid)
-           or not exists (select from public.responses t where t.active and t.model=x.model)
+           or (x.model <> 'llava_2_8b' and not exists
+               (select from public.responses t where t.active and t.model=x.model))
            or exists (select from public.responses t where t.response_id=x.response_id and not t.active)
            or (current_items ? x.response_id and current_items->x.response_id->>'text_hash' is distinct from x.text_hash)
     ) then raise exception 'Invalid or conflicting response. Existing rating text must be preserved.'; end if;
@@ -91,8 +71,10 @@ begin
       from jsonb_populate_recordset(null::public.responses,r)
     on conflict (response_id) do update set predicted_answer=excluded.predicted_answer, updated_at=clock_timestamp()
     where t.predicted_answer is distinct from excluded.predicted_answer;
-    update public.responses set active=false, updated_at=clock_timestamp()
-      where active and uid in ('1304','5367');
+    -- Changed texts have new response IDs. Their original ratings stay with the inactive rows.
+    update public.responses t set active=false, updated_at=clock_timestamp()
+      where t.active and not exists (
+          select from jsonb_array_elements(r) v where v->>'response_id'=t.response_id);
     if (select jsonb_object_agg(response_id,to_jsonb(x)-'active'-'updated_at'-'created_at')
         from public.responses x where active)
        is distinct from (select jsonb_object_agg(v->>'response_id',v) from jsonb_array_elements(r) v)

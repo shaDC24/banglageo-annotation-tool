@@ -138,11 +138,12 @@ def validate(site):
     seen = set()
     for r in site["responses"]:
         rid = r["response_id"]
-        require(r["uid"] in ids and rid not in seen and
-                rid == f"{r['uid']}::{r['lang']}::{r['model']}" and
+        base = f"{r['uid']}::{r['lang']}::{r['model']}"
+        require(r["uid"] in ids and base not in seen and
+                rid in (base, base + "::" + r["text_hash"]) and
                 r["lang"] in PROMPTS and PROMPTS[r["lang"]] == r["prompt_type"] and
                 r["output"].strip() and digest(r["output"]) == r["text_hash"], f"Invalid response: {rid}")
-        seen.add(rid)
+        seen.add(base)
     require({r["uid"] for r in site["responses"]} == ids, "Problem with no responses")
     return models
 

@@ -12,7 +12,8 @@ import supa
 
 BEFORE = "4c54e8c449b032e2b7b0592360622f8517ee1fa6ef3fda8f4f10fe68d7a69787"
 BEFORE_PREDICTION_REVIEW = "56f1b37b9b89b74d7bdc1aa1e17f432e905fe5891f2c6ac54d9f34d21461425d"
-AFTER = "613210210c6d06c45825c2b6912f176445e33d96fac51d40cb73517a1164b660"
+BEFORE_RERUN = "613210210c6d06c45825c2b6912f176445e33d96fac51d40cb73517a1164b660"
+AFTER = "9728181a9f2e6b942a5ecb11a87ebfa284788e2edf6be6ca507d42f0b28fabd9"
 SLOTS = {"1304": "3471", "5367": "1676"}
 
 
@@ -78,8 +79,10 @@ def publish(apply=False):
     live = rp.read_remote()
     current = stamp(live)
     if current != AFTER:
-        rp.require(current in (BEFORE, BEFORE_PREDICTION_REVIEW), "Unexpected active Supabase data. Stopped without writing.")
+        rp.require(current in (BEFORE, BEFORE_PREDICTION_REVIEW, BEFORE_RERUN), "Unexpected active Supabase data. Stopped without writing.")
         rp.require(apply, "Supabase still has the old set. Run --apply after installing sync_sample_20.sql.")
+        retained = len(rp.manifest(live).keys() & rp.manifest(target).keys())
+        print(f"Keeping {retained} response IDs. Archiving {480-retained} previous IDs.")
         args = dict(p_before=snapshot(live), p_after=target)
         rp.require(supa.rpc("sync_sample_20", dict(args, p_preview=True)) == "ready",
                    "Database preflight failed")
@@ -92,7 +95,7 @@ def publish(apply=False):
         rp.ensure_image(name, blob, upload=False)
     rp.verify_remote(target)
     print("Verified Supabase: 20 active questions, 480 responses, both replacement diagrams.")
-    print("3471 and 1676 each have 24 responses. 1304 and 5367 are inactive.")
+    print("Rerun verified: 400 selected outputs plus 80 GPT/Gemini responses. LLaVA label: llava_2_8b.")
 
 
 def main():
