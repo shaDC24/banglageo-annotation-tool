@@ -23,6 +23,17 @@ python tools/push_responses.py --site-bundle --upload
 
 Use a fresh project or verify that existing question and response IDs match before uploading. Older deployments with hashed IDs need a separate migration to retain links to existing ratings. The site uses numeric question IDs and joins the supplied raw exports by normalized question and diagram filename.
 
+## Publish the updated 20-question human evaluation
+
+This update replaces 1304 with 3471 in slot 3 and 5367 with 1676 in slot 15. The selected inputs are `CODE_BASE/data/visual_problem_sample_for_human.csv` and the twelve CSVs in `CODE_BASE/human_evaluation/sample_20/`. The reviewed site bundle contains 480 responses. Both language tabs use the stored raw model text.
+
+1. Ask annotators to sync pending work and pause. Check the bundle offline with `python -X utf8 tools/sync_sample_20.py`.
+2. For an existing site on the previous 20-question set, run `supabase/sync_sample_20.sql` once in Supabase SQL Editor. This installs the service-role function. Keep the existing schema and login settings.
+3. Run `python -X utf8 tools/sync_sample_20.py --apply` from the site directory. Confirm the project name before entering the secret key in the hidden terminal prompt. The tool checks the previous snapshot, backs up the active workload, annotations and history in `~/.banglageo/replacements/`, and uploads the two new diagrams. It then switches both questions together and verifies the active data. Storage is separate from the database transaction, so an interrupted run may leave unused images. An unexpected server dataset stops the update.
+4. Refresh browser tabs. To verify again use `python -X utf8 tools/sync_sample_20.py --verify`. Both new questions should have 12 responses per language. The two old questions and their annotations are archived. The other 432 responses retain their IDs and raw text, with reviewed prediction metadata. The website shows the gold answer and full model text.
+
+If the original 20-question replacement has already run, run the updated SQL once and use the same command to apply the six prediction corrections. The prediction-only update preserves raw outputs, ratings and highlights. This command is for the reviewed 20-question transition only. On a brand new, empty project use the initial upload instructions above. The initial uploader does not archive old questions.
+
 ## Replace one VisGeo question
 
 Run commands in the annotation site root. The default preview works offline and changes nothing. Use Python 3.8+ and the standard library. For a different checkout layout add `--project "path/to/Thesis-Geometry"`.

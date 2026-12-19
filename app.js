@@ -31,6 +31,11 @@
   /* =================== backend =================== */
   function hash32(s) { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return h >>> 0; }
 
+  // A question replacement can change the content while the response count stays at 480.
+  function demoVersion(data) {
+    return hash32(JSON.stringify(data.problems) + data.responses.map(r => r.response_id + "/" + r.text_hash).join("|"));
+  }
+
   const SupaAPI = {
     async rpc(name, args) {
       const r = await fetch(CFG.SUPABASE_URL.replace(/\/$/, "") + "/rest/v1/rpc/" + name, {
@@ -70,9 +75,9 @@
       });
       const ann = JSON.parse(localStorage.getItem("bg2demo_ann_" + t) || "{}");
       return { annotator: { id: t, name: t }, problems: d.problems, responses, annotations: Object.values(ann),
-               stamp: { n: d.responses.length, t: "demo" } };
+               stamp: { n: d.responses.length, t: demoVersion(d) } };
     },
-    async stamp() { const d = await fetch("demo/demo_data.json", { cache: "no-store" }).then((r) => r.json()); return { n: d.responses.length, t: "demo" }; },
+    async stamp() { const d = await fetch("demo/demo_data.json", { cache: "no-store" }).then((r) => r.json()); return { n: d.responses.length, t: demoVersion(d) }; },
     async history(t, rid) {
       const saved = LS.get("bg2demo_ann_" + t, {})[rid];
       const older = LS.get("bg2_versions_" + t + ":" + rid, []);
