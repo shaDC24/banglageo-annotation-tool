@@ -9,6 +9,7 @@
   "use strict";
   const CFG = window.CONFIG;
   const DIMS = CFG.DIMENSIONS;
+  const tags = window.OBSERVATIONS;
   const DIM = Object.fromEntries(DIMS.map((d) => [d.key, d]));
   const LANGS = CFG.LANGS;
   const DEMO = !(CFG.SUPABASE_URL && CFG.SUPABASE_ANON_KEY);
@@ -54,7 +55,13 @@
     stamp(t) { return this.rpc("workload_stamp", { p_token: t }); },
     resume(t, view) { return this.rpc("save_resume_view", { p_token: t, p_view: view }); },
     history(t, rid) { return this.rpc("my_annotation_history", { p_token: t, p_response_id: rid }); },
-    save(t, rid, data) { return this.rpc("save_annotation", { p_token: t, p_response_id: rid, p_data: data }); },
+    async save(t, rid, data) {
+      const result = await this.rpc("save_annotation", { p_token: t, p_response_id: rid, p_data: data });
+      // Older RPCs ignore new fields and still return ok. Keep these edits pending until confirmed.
+      if (data.error_tags && JSON.stringify(result?.error_tags) !== JSON.stringify(data.error_tags))
+        throw Error("Observation save unconfirmed. Check the Supabase error_tags migration.");
+      return result;
+    },
   };
 
   // offline preview: data from demo/demo_data.json, saves in this browser
@@ -187,7 +194,7 @@
       qVersion = Math.max(0, ...Object.values(queue).map(q => q.v || 0));
       lastSaved = (w.annotations || []).map(x => x.updated_at).filter(Boolean).sort().pop();
     }
-    Object.entries(queue).forEach(([rid, q]) => { if (respById[rid]) recs[rid] = normRec(Object.assign({ response_id: rid }, q.data)); });
+    Object.entries(queue).forEach(([rid, q]) => { if (respById[rid]) recs[rid] = normRec({ response_id: rid, error_tags: recs[rid]?.error_tags, ...q.data }); });
 
     if (first) {
       syncViews = !DEMO && Object.hasOwn(w, "resume_view");
@@ -225,6 +232,7 @@
     return {
       response_id: a.response_id,
       visual: a.visual ?? null, knowledge: a.knowledge ?? null, reasoning: a.reasoning ?? null, language: a.language ?? null,
+      error_tags: tags.normalize(a.error_tags),
       flag: !!a.flag, unsure: !!a.unsure, comment: a.comment || "",
       highlights: Array.isArray(a.highlights) ? a.highlights : [],
       text_hash: a.text_hash || null, seconds: a.seconds || 0, updated_at: a.updated_at || null,
@@ -235,7 +243,7 @@
     return recs[rid];
   }
   const isDone = (r) => !!r && DIMS.every((d) => r[d.key] != null);
-  const isStarted = (r) => !!r && (DIMS.some((d) => r[d.key] != null) || r.highlights.length || r.comment || r.flag || r.unsure);
+  const isStarted = (r) => !!r && (DIMS.some((d) => r[d.key] != null) || r.highlights.length || r.error_tags.length || r.comment || r.flag || r.unsure);
   const listFor = (L) => responses.filter((r) => r.lang === L);
   const probResponses = (uid, L) => responses.filter((r) => r.uid === uid && r.lang === L);
   const curResp = () => respById[cur[lang]];
@@ -305,6 +313,7 @@
           <div><strong>${esc(new Date(v.updated_at).toLocaleString())}</strong>
           <p>${DIMS.map(d => esc(d.label) + " " + (v[d.key] ?? "–")).join(" · ")}</p>
           <p>${v.highlights.length} highlights</p>
+          ${v.error_tags?.length ? `<p>${esc(tags.describe(v.error_tags))}</p>` : ""}
           ${v.comment ? `<p class="bn">${esc(v.comment)}</p>` : ""}
           ${v.highlights.length ? `<details><summary>Highlight text</summary>${v.highlights.map(h => `<p class="bn">${esc(h.dim)} · ${esc(h.text)}</p>`).join("")}</details>` : ""}
           </div><button class="btn small" data-version="${i}">Restore</button>
@@ -335,7 +344,7 @@
   }
   function payload(r) {
     return { visual: r.visual, knowledge: r.knowledge, reasoning: r.reasoning, language: r.language,
-             flag: r.flag, unsure: r.unsure, comment: r.comment, highlights: r.highlights,
+             error_tags: r.error_tags, flag: r.flag, unsure: r.unsure, comment: r.comment, highlights: r.highlights,
              text_hash: r.text_hash, seconds: Math.round(r.seconds || 0) };
   }
   function flushQueue() {
@@ -385,7 +394,8 @@
       p.textContent = "Position sync pending · Retrying";
     } else if (n && lastError) {
       p.className = "pill err";
-      p.textContent = n + " pending · Retrying";
+      p.textContent = lastError.startsWith("Observation save unconfirmed") ?
+        "Observations pending · Check database update" : n + " pending · Retrying";
     } else if (n || pendingView) {
       p.className = "pill busy"; p.textContent = "Saving…";
     } else {
@@ -891,7 +901,14 @@
             <button data-del="${x.idx}" title="Delete">✕</button></div>`).join("")}</div>
         </div>`;
       }).join("")}
-      <textarea id="comment" maxlength="5000" class="bn" placeholder="Comment (optional)…">${esc(R.comment)}</textarea>
+      <fieldset class="observations">
+        <legend>Response observations (optional)</legend>
+        <div class="observation-hint">Select all that apply</div>
+        ${tags.keys.map(key => `<label><input type="checkbox" name="error_tags" value="${key}"${R.error_tags.includes(key) ? " checked" : ""}>
+          <span>${esc(tags.labels[key])}</span></label>`).join("")}
+      </fieldset>
+      <label for="comment" class="comment-label">Additional Comments (Optional)</label>
+      <textarea id="comment" maxlength="5000" class="bn" placeholder="Add a note…">${esc(R.comment)}</textarea>
       <div class="navbtns"><button class="btn" id="prev" ${i <= 0 ? "disabled" : ""}>← Previous</button>
         <button class="btn primary" id="next">${i >= list.length - 1 ? "Finish ✓" : "Save & next →"}</button></div>
       <div class="hint">Shortcuts: pick <kbd>V</kbd>/<kbd>K</kbd>/<kbd>R</kbd>/<kbd>L</kbd> → <kbd>2</kbd>/<kbd>1</kbd>/<kbd>0</kbd>, <kbd>Enter</kbd> next, <kbd>[</kbd> previous, <kbd>Ctrl/⌘+S</kbd> save</div>
@@ -905,6 +922,12 @@
       checkpoint(R); R.highlights.splice(+b.dataset.del, 1); markDirty(r.response_id); renderSolution(); renderRight();
     }));
     $("#right").querySelectorAll("[data-flash]").forEach((b) => (b.onclick = () => flashHighlight(+b.dataset.flash)));
+    $(".observations").onchange = () => {
+      checkpoint(R);
+      R.error_tags = Array.from(document.querySelectorAll(".observations input:checked"), el => el.value);
+      markDirty(r.response_id);
+      renderLeft();
+    };
     $("#comment").oninput = (e) => { checkpoint(R, true); R.comment = e.target.value; markDirty(r.response_id); };
     $("#comment").onblur = () => { editStack(r.response_id).typedAt = 0; };
     $("#prev").onclick = () => step(-1);
@@ -958,7 +981,7 @@
     if (!curResp() || !$("#modal").classList.contains("hidden")) { if (e.key === "Escape") closeModal(); return; }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") { e.preventDefault(); saveNow(true); return; }
     const tag = (e.target.tagName || "").toLowerCase();
-    if (tag === "textarea" || tag === "input") return;
+    if (tag === "textarea" || (tag === "input" && e.target.type !== "checkbox")) return;
     if ((e.ctrlKey || e.metaKey) && ["z","y"].includes(e.key.toLowerCase())) {
       e.preventDefault();
       moveEdit(e.shiftKey || e.key.toLowerCase() === "y" ? "redo" : "undo");
@@ -994,7 +1017,7 @@
   function closeModal() { $("#modal").classList.add("hidden"); }
   function showGuide() {
     openModal(`<h2>Guide</h2>
-      <p><b>Undo / Redo</b> work on the current response. Use Ctrl or ⌘ with Z to undo and Shift + Z to redo. In the comment box, these keys edit text. Use <b>Version history</b> to restore an earlier save, including its comments and highlights.</p>
+      <p><b>Undo / Redo</b> work on the current response. Use Ctrl or ⌘ with Z to undo and Shift + Z to redo. In the comment box, these keys edit text. Use <b>Version history</b> to restore an earlier save, including its observations, comments and highlights.</p>
       <p>Check the save status before leaving. In demo mode, progress stays in this browser. Use Menu → Download progress file for a backup.</p>
       <p>For each problem you will see solutions from several AI models${CFG.SHOW_MODEL_NAMES ? " (the model name is shown above each response)" : ". Model names are hidden (Response A, B, C…)"}, and the order is different for every annotator.
       The <b>two tabs</b> at the top hold Bangla and English reasoning separately; please do both.</p>
@@ -1021,14 +1044,14 @@
   function evidence(R, k) { return R.highlights.filter((h) => h.dim === k).map((h) => h.text).join("  |  "); }
   function downloadCSV() {
     commitTime();
-    const cols = ["annotator", "lang", "problem_no", "uid", "response", ...(CFG.SHOW_MODEL_NAMES ? ["model"] : []), "response_id", ...DIMS.map((d) => d.key), "flag", "unsure", "comment",
+    const cols = ["annotator", "lang", "problem_no", "uid", "response", ...(CFG.SHOW_MODEL_NAMES ? ["model"] : []), "response_id", ...DIMS.map((d) => d.key), "flag", "unsure", "comment", ...tags.columns,
       ...DIMS.map((d) => d.key + "_evidence"), "highlights", "seconds", "updated_at"];
     const q = (v) => { if (v == null) return ""; if (typeof v === "object") v = JSON.stringify(v); v = String(v); return /[",\n\r]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
     const lines = [cols.join(",")];
     responses.forEach((r) => {
       const R = recs[r.response_id]; if (!isStarted(R)) return;
       const row = { annotator: me.id, lang: r.lang, problem_no: problems.findIndex((p) => p.uid === r.uid) + 1, uid: r.uid,
-        response: r.label, model: r.model, response_id: r.response_id, flag: R.flag, unsure: R.unsure, comment: R.comment,
+        response: r.label, model: r.model, response_id: r.response_id, ...tags.exportFields(R.error_tags), flag: R.flag, unsure: R.unsure, comment: R.comment,
         highlights: R.highlights.map(({ dim, start, end, text }) => ({ dim, start, end, text })),
         seconds: Math.round(R.seconds || 0), updated_at: R.updated_at };
       DIMS.forEach((d) => { row[d.key] = R[d.key]; row[d.key + "_evidence"] = evidence(R, d.key); });
@@ -1054,6 +1077,7 @@
           <div class="pb">${esc(p.problem)}</div>
           <div class="sc">${DIMS.map((d) => `<b style="color:${d.color}">${esc(d.label)}:</b> ${R[d.key] == null ? "–" : R[d.key]}`).join(" &nbsp; ")}
           ${R.flag ? " &nbsp; 🚩" : ""}${R.unsure ? " &nbsp; 🤔" : ""}</div>
+          ${R.error_tags.length ? `<div class="cm">${esc(tags.describe(R.error_tags))}</div>` : ""}
           ${R.comment ? `<div class="cm">${esc(R.comment)}</div>` : ""}<div class="sol">${sol}</div></div>`;
       });
     });
@@ -1085,13 +1109,15 @@
     inp.onchange = async () => {
       const f = inp.files && inp.files[0]; if (!f) return;
       let d; try { d = JSON.parse(await f.text()); } catch (e) { return toast("⚠ That file is not a valid progress file.", "err"); }
-      if (!d || !Array.isArray(d.annotations) || d.annotations.some(x => !x || !Array.isArray(x.highlights) || x.highlights.some(h => !h || !Object.hasOwn(DIM, h.dim) || typeof h.text !== "string" || !Number.isInteger(h.start) || !Number.isInteger(h.end)))) return toast("⚠ That file is not a valid progress file.", "err");
+      if (!d || !Array.isArray(d.annotations) || d.annotations.some(x => !x ||
+        (x.error_tags !== undefined && (!Array.isArray(x.error_tags) || x.error_tags.some(k => !tags.keys.includes(k)))) ||
+        !Array.isArray(x.highlights) || x.highlights.some(h => !h || !Object.hasOwn(DIM, h.dim) || typeof h.text !== "string" || !Number.isInteger(h.start) || !Number.isInteger(h.end)))) return toast("⚠ That file is not a valid progress file.", "err");
       if (d.annotator && d.annotator !== me.id && !confirm("This progress file belongs to another annotator. Import into your current account?")) return;
       const mine = d.annotations.filter((a) => Object.hasOwn(respById, a.response_id));
       const clash = mine.filter((a) => isStarted(recs[a.response_id])).length;
       const replace = !clash || confirm(`${clash} response(s) in the file are already annotated here. Replace them with the file's version?\n(Cancel = only load the others.)`);
       const newer = mine.filter((a) => replace || !isStarted(recs[a.response_id]));
-      newer.forEach((a) => { checkpoint(rec(a.response_id)); recs[a.response_id] = normRec(a); markDirty(a.response_id); });
+      newer.forEach((a) => { checkpoint(rec(a.response_id)); recs[a.response_id] = normRec({ error_tags: recs[a.response_id].error_tags, ...a }); markDirty(a.response_id); });
       if (d.position) Object.entries(d.position).forEach(([L, rid]) => {
         if (respById[rid]?.lang === L) cur[L] = rid;
       });

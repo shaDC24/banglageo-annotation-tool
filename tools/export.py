@@ -53,6 +53,22 @@ def kripp_alpha_ordinal(units, values=(0, 1, 2)):
     return None if de == 0 else 1 - (n - 1) * do / de
 
 
+# Same stable keys and display order as config.js.
+ERROR_TAGS = {
+    "excessive_length": "Reasoning unnecessarily long",
+    "repetition": "Repetitive reasoning / Looping",
+    "missing_steps": "Missing intermediate steps",
+    "irrelevant_reasoning": "Irrelevant reasoning",
+    "incorrect_formula": "Incorrect formula / theorem",
+    "calculation_error": "Arithmetic / Calculation error",
+    "incorrect_application": "Incorrect application of formula",
+    "algebra_error": "Algebraic manipulation error",
+    "mixed_language": "Bangla-English mixed words",
+    "incorrect_terminology": "Incorrect Bangla terminology",
+    "mixed_scripts": "Mixed scripts / Garbled text"
+}
+
+
 def main():
     import supa
     ap = argparse.ArgumentParser()
@@ -75,7 +91,10 @@ def main():
                "uid": r.get("uid"), "topic": p.get("topic"), "model": r.get("model"),
                "response_id": n["response_id"]}
         row.update({d: n.get(d) for d in DIMS})
+        selected = n.get("error_tags") or []
         row.update({"flag": n.get("flag"), "unsure": n.get("unsure"), "comment": n.get("comment"),
+                    "error_tags": [key for key in ERROR_TAGS if key in selected],
+                    **{"tag_" + key: int(key in selected) for key in ERROR_TAGS},
                     "seconds": n.get("seconds"),
                     "text_changed": n.get("text_hash") not in (None, r.get("text_hash")),
                     "gold_answer": p.get("gold_answer"), "predicted_answer": r.get("predicted_answer"),
@@ -90,7 +109,9 @@ def main():
         with open(os.path.join(a.out, "annotations.csv"), "w", encoding="utf-8-sig", newline="") as f:
             w = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
             w.writeheader()
-            w.writerows(rows)
+            for row in rows:
+                labels = " | ".join(ERROR_TAGS[key] for key in row["error_tags"])
+                w.writerow({**row, "error_tags": labels})
     json.dump(rows, open(os.path.join(a.out, "annotations.json"), "w", encoding="utf-8"), ensure_ascii=False, indent=1)
     json.dump(hist, open(os.path.join(a.out, "history.json"), "w", encoding="utf-8"), ensure_ascii=False)
 

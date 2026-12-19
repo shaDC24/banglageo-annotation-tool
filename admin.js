@@ -3,6 +3,7 @@
 (function () {
   "use strict";
   const CFG = window.CONFIG, DIMS = CFG.DIMENSIONS;
+  const tags = window.OBSERVATIONS;
   const $ = (s) => document.querySelector(s);
   const esc = (s) => String(s == null ? "" : s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
   let admin = sessionStorage.getItem("bg2_admin") || "";
@@ -83,19 +84,22 @@
     const top = Object.values(dis).filter((l) => l.length > 1).map((l) => ({ l, spread: DIMS.reduce((s, d) => {
       const v = l.map((r) => r[d.key]).filter((x) => x != null); return s + (v.length ? Math.max(...v) - Math.min(...v) : 0); }, 0) }))
       .filter((x) => x.spread > 0).sort((a, b) => b.spread - a.spread).slice(0, 15);
-    html += `<h3>Most disagreement (to discuss)</h3><table class="g"><tr><th>Response</th><th>Model</th>${DIMS.map((d) => `<th>${d.short}</th>`).join("")}<th>Comments</th></tr>` +
+    html += `<h3>Most disagreement (to discuss)</h3><table class="g"><tr><th>Response</th><th>Model</th>${DIMS.map((d) => `<th>${d.short}</th>`).join("")}<th>Observations and comments</th></tr>` +
       top.map(({ l }) => `<tr><td style="font-size:12px">${esc(l[0].response_id)}</td><td>${esc(l[0].model)}</td>${DIMS.map((d) => `<td>${l.map((r) => r[d.key] == null ? "–" : r[d.key]).join(" / ")}</td>`).join("")}
-        <td style="font-size:12px">${l.map((r) => r.comment ? esc(r.annotator_id + ": " + r.comment) : "").filter(Boolean).join("<br>")}</td></tr>`).join("") + `</table>`;
+        <td style="font-size:12px">${l.map((r) => {
+          const text = [tags.describe(r.error_tags), r.comment].filter(Boolean).join(" — ");
+          return text ? esc(r.annotator_id + ": " + text) : "";
+        }).filter(Boolean).join("<br>")}</td></tr>`).join("") + `</table>`;
     $("#wrap").innerHTML = html;
   }
 
   function csv() {
-    const cols = ["annotator_id", "lang", "uid", "topic", "model", "response_id", ...DIMS.map((d) => d.key), "flag", "unsure", "comment",
+    const cols = ["annotator_id", "lang", "uid", "topic", "model", "response_id", ...DIMS.map((d) => d.key), "flag", "unsure", "comment", ...tags.columns,
       ...DIMS.map((d) => d.key + "_evidence"), "highlights", "seconds", "text_changed", "gold_answer", "predicted_answer", "updated_at"];
     const q = (v) => { if (v == null) return ""; if (typeof v === "object") v = JSON.stringify(v); v = String(v); return /[",\n\r]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
     const lines = [cols.join(",")];
     rows.forEach((r) => {
-      const row = Object.assign({}, r);
+      const row = { ...r, ...tags.exportFields(r.error_tags) };
       DIMS.forEach((d) => (row[d.key + "_evidence"] = (r.highlights || []).filter((h) => h.dim === d.key).map((h) => h.text).join("  |  ")));
       lines.push(cols.map((c) => q(row[c])).join(","));
     });

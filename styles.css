@@ -116,6 +116,15 @@ kbd{font-family:ui-monospace,monospace;font-size:11px;background:#fff;border:1px
 .hl-item button{border:0;background:transparent;padding:0 3px;font-size:12px;color:var(--ink2)}
 .hl-item button:hover{color:var(--bad)}
 .need-hl{font-size:11.5px;color:var(--warn);margin-top:4px}
+.observations{min-width:0;margin:12px 0;padding:0;border:0}
+.observations legend,.comment-label{display:block;padding:0;font-size:13.5px;font-weight:600}
+.observation-hint{font-size:12px;color:var(--ink2);margin:2px 0 5px}
+.observations label{display:flex;align-items:flex-start;gap:8px;padding:6px;border-radius:6px;font-size:13px;line-height:1.4;cursor:pointer}
+.observations input{flex:none;width:16px;height:16px;margin:1px 0;accent-color:var(--accent);cursor:pointer}
+.observations label:hover{background:var(--panel2)}
+.observations label:has(input:checked){background:var(--accent-soft)}
+.observations label:focus-within{outline:2px solid var(--accent);outline-offset:-2px}
+.comment-label{margin-bottom:5px}
 textarea{width:100%;min-height:64px;border:1px solid var(--border2);border-radius:8px;padding:7px 9px;font:inherit;font-size:13.5px;resize:vertical}
 .navbtns{display:flex;gap:8px;margin-top:8px}
 .navbtns .btn{flex:1}

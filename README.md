@@ -257,3 +257,9 @@ Edit `DIMENSIONS` in `config.js`. Changing the 4 `key`s needs the database colum
 | A new model was uploaded but annotators don't see it | The notice appears within ~1.5 minutes. If it doesn't, ask them to reload the page (no work is lost). |
 | An annotator forgot their ID | Run `python tools/make_annotators.py --list`. |
 | Remove an annotator | Supabase → Table editor → `annotators` → set `active` = false. Their earlier work is kept. |
+
+## Optional response observations
+
+For an existing Supabase project, run `supabase/error_tags.sql` once in the SQL Editor before deploying the updated frontend. New projects use `supabase/schema.sql`. The upgrade keeps existing scores, notes, highlights and history. No dataset upload is needed.
+
+Select any number of observations below the four scores and add free text in **Additional Comments (Optional)**. A selection alone counts as partial progress. Only the four scores determine completion. Wait for **Synced** before switching devices. The annotator CSV, admin CSV and `tools/export.py` include `comment`, the selected labels in `error_tags` separated by ` | `, and eleven `tag_*` columns (1 for selected, 0 for unselected). An unchecked box does not prove that an error was absent.

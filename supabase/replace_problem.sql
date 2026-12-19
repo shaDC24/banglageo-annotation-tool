@@ -117,7 +117,8 @@ begin
             'predicted_answer', r.predicted_answer, 'output', r.output,
             'visual', n.visual, 'knowledge', n.knowledge, 'reasoning', n.reasoning,
             'language', n.language, 'flag', n.flag, 'unsure', n.unsure,
-            'comment', n.comment, 'highlights', n.highlights, 'seconds', n.seconds,
+            'comment', n.comment, 'error_tags', coalesce(to_jsonb(n)->'error_tags', '[]'::jsonb),
+            'highlights', n.highlights, 'seconds', n.seconds,
             'text_changed', (n.text_hash is distinct from r.text_hash),
             'updated_at', n.updated_at) order by r.lang, p.sort_order, r.model, n.annotator_id)
         from annotations n

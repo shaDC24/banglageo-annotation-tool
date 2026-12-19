@@ -53,3 +53,31 @@ window.CONFIG = {
                 0: "Severe — a key Bangla term ignored or the problem changed." } }
   ]
 };
+
+// Stable IDs are stored in annotations. Both CSV downloads use the same column order.
+window.OBSERVATIONS = (() => {
+  const labels = {
+    "excessive_length": "Reasoning unnecessarily long",
+    "repetition": "Repetitive reasoning / Looping",
+    "missing_steps": "Missing intermediate steps",
+    "irrelevant_reasoning": "Irrelevant reasoning",
+    "incorrect_formula": "Incorrect formula / theorem",
+    "calculation_error": "Arithmetic / Calculation error",
+    "incorrect_application": "Incorrect application of formula",
+    "algebra_error": "Algebraic manipulation error",
+    "mixed_language": "Bangla-English mixed words",
+    "incorrect_terminology": "Incorrect Bangla terminology",
+    "mixed_scripts": "Mixed scripts / Garbled text"
+  };
+  const keys = Object.keys(labels);
+  const normalize = values => keys.filter(k => Array.isArray(values) && values.includes(k));
+  const describe = values => normalize(values).map(k => labels[k]).join(" | ");
+  const columns = ["error_tags", ...keys.map(k => "tag_" + k)];
+  function exportFields(values) {
+    const selected = normalize(values);
+    const fields = { error_tags: describe(selected) };
+    for (const k of keys) fields["tag_" + k] = Number(selected.includes(k));
+    return fields;
+  }
+  return { labels, keys, normalize, describe, columns, exportFields };
+})();
