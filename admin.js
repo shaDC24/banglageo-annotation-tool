@@ -2,6 +2,10 @@
    Needs the ADMIN token (from make_annotators.py). Kept only for this tab. */
 (function () {
   "use strict";
+  if (!window.CONFIG?.DIMENSIONS || !window.OBSERVATIONS?.normalize) {
+    document.getElementById("wrap").textContent = "Website files are out of date. Press Ctrl + Shift + R to reload.";
+    return;
+  }
   const CFG = window.CONFIG, DIMS = CFG.DIMENSIONS;
   const tags = window.OBSERVATIONS;
   const $ = (s) => document.querySelector(s);

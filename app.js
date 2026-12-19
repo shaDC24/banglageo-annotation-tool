@@ -8,6 +8,10 @@
 (function () {
   "use strict";
   const CFG = window.CONFIG;
+  if (!CFG?.DIMENSIONS || !window.OBSERVATIONS?.normalize) {
+    startupError("The website files are missing or out of date. Press Ctrl + Shift + R to reload them.");
+    return;
+  }
   const DIMS = CFG.DIMENSIONS;
   const tags = window.OBSERVATIONS;
   const DIM = Object.fromEntries(DIMS.map((d) => [d.key, d]));
@@ -163,7 +167,26 @@
     $("#code").focus();
   }
 
+  function startupError(message) {
+    const panel = document.createElement("div");
+    panel.className = "center-msg";
+    panel.setAttribute("role", "alert");
+    const retry = document.createElement("button");
+    retry.className = "btn";
+    retry.textContent = "Try again";
+    retry.onclick = () => location.reload();
+    panel.append(message, retry);
+    document.getElementById("app").replaceChildren(panel);
+  }
   async function loadAll(first) {
+    try {
+      await loadWorkload(first);
+    } catch (error) {
+      console.error("Cannot display annotation workload", error);
+      startupError("Could not display the responses. Reload with Ctrl + Shift + R. Keep your browser data for pending edits.");
+    }
+  }
+  async function loadWorkload(first) {
     let w;
     try { w = await API.workload(annotatorId); }
     catch (e) {
@@ -172,6 +195,10 @@
         return renderLogin("This name is not registered or has been deactivated. Log in again.");
       }
       $("#app").innerHTML = `<div class="center-msg">Cannot reach the server (${esc(e.message)}). <button class="btn" onclick="location.reload()">Try again</button></div>`;
+      return;
+    }
+    if (!w?.annotator || !w.problems?.length || !w.responses?.length) {
+      startupError("No active responses were returned. Check the annotation database and try again.");
       return;
     }
     me = w.annotator; stamp = w.stamp;
@@ -595,9 +622,9 @@
   function renderAll() {
     const rid = cur[lang];
     activeView = rid;
-    const saved = LS.get(viewKey(rid), {});
+    const saved = LS.get(viewKey(rid), null) || {};
     focusDim = DIM[saved.dim] ? saved.dim : null;
-    renderSolution.open = Object.fromEntries((saved.folds || []).map(key => [key, true]));
+    renderSolution.open = Object.fromEntries((Array.isArray(saved.folds) ? saved.folds : []).map(key => [key, true]));
     renderTabs(); renderLeft(); renderMid(); renderRight(); savePos(); shownAt = Date.now();
     for (const id of ["left","mid","right"]) {
       const panel = $("#" + id);
@@ -1134,5 +1161,8 @@
   function save(blob, name) { const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000); }
 
   window.__bg2 = { get recs() { return recs; }, get queue() { return queue; }, get cur() { return cur; }, flushQueue, goTo };
-  boot();
+  boot().catch(error => {
+    console.error("Annotation startup failed", error);
+    startupError("Could not open the annotation site. Press Ctrl + Shift + R to retry.");
+  });
 })();
